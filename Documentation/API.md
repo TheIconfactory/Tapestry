@@ -24,6 +24,8 @@ The list below summarizes what changed at each version so you can upgrade an old
 
 **Semantics are shared.** The `semantic` vocabulary actions use now also describes activity types, and gains `mention`, `follow`, and `message`. See [Semantics](#semantics).
 
+**An action with no icon goes to the overflow menu.** An action with no icon of its own, and none from its `destructive` flag, its semantic or its role, is listed in the item's "…" menu rather than drawn as a blank button. Applies whatever the connector's `minimum_app_version`. See [actions.json](#actionsjson).
+
 **Annotations can be prominent.** An annotation marked [`prominent`](#prominent-boolean) is drawn as a pill, for what an item is to the user: a reply to them, a mention, a private message. Older versions show it as plain text.
 
 **Identities have a description.** An `Identity` can carry a short [`description`](#description-string), such as a follower count, shown under the name where a person is shown as a card of their own, as the follower in Activity's "followed you" is.
@@ -3003,7 +3005,7 @@ This example extracts a value from the TXT record content using a capture group:
 ---
 ### actions.json
 
-This file defines actions that can alter items supplied by a connector. An action is defined and referenced by `id`, however the `label` and `icon` are displayed in the Tapestry user interface. The `icon` can be any SF Symbol name or one of Tapestry's built-in symbols (listed below) and is **optional** but highly encouraged. There are a few fallback icons based on an action's `role`, but most will get a generic placeholder so setting something explicit is a good idea.
+This file defines actions that can alter items supplied by a connector. An action is defined and referenced by `id`, however the `label` and `icon` are displayed in the Tapestry user interface. The `icon` can be any SF Symbol name or one of Tapestry's built-in symbols (listed below) and is **optional** but highly encouraged. Without one, Tapestry falls back to an icon for a `destructive` action, then for its [`semantic`](#action-semantics), then for its [`role`](#action-roles). An action with none of these has nothing to draw, so it's listed in the item's overflow menu rather than shown as a button (Tapestry 2.1 and later; before, it got a generic placeholder), so setting something explicit is a good idea.
 
 As of Tapestry 1.4, actions can also have an optional `role` that further determines where the action is rendered in the UI, assumptions about the action's return values, and how it is expected to behave. (See roles listed below.)
 
@@ -3117,7 +3119,7 @@ A compose action returns a [`Draft`](#draft) from `performAction()` instead of i
 
 **`"refresh"`**
 
-A refresh action reloads a single item in place: re-fetch it and return the same (updated) [`Item`](#item) from `performAction()` — to refresh things like poll results (or, in future, per-item stats). It's an *immediate* action — no UI is shown for its result, it just replaces the item — but the `refresh` role marks it so Tapestry gives it a default icon (a reload symbol) and default placement (the overflow menu), and can surface it contextually where it's useful (for example, a reload control on an open poll's results). Because it's a plain re-fetch it usually needs no authentication, so it's a good fit even for read-only connector variants. (Added in Tapestry 2.0.)
+A refresh action reloads a single item in place: re-fetch it and return the same (updated) [`Item`](#item) from `performAction()` — to refresh things like poll results (or, in future, per-item stats). It's an *immediate* action — no UI is shown for its result, it just replaces the item — but the `refresh` role marks it so Tapestry gives it a default icon (a reload symbol) and default placement (the overflow menu), and can surface it contextually where it's useful (for example, a reload control on an open poll's results). Because it's a plain re-fetch it usually needs no authentication, so it's a good fit even for read-only connector variants. It's also how the item's Details view reloads it. (Added in Tapestry 2.0.)
 
 #### Action Targets
 
