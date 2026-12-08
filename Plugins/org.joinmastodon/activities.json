@@ -1,0 +1,71 @@
+{
+    "activities": [
+        {
+            "id": "mention",
+            "label": "Mention",
+            "icon": "at",
+            "semantic": "mention",
+            "phrase": "mentioned you"
+        },
+        {
+            "id": "reply",
+            "label": "Reply",
+            "icon": "arrow.turn.up.left",
+            "semantic": "reply",
+            "phrase": "replied"
+        },
+        {
+            "id": "message",
+            "label": "Message",
+            "icon": "envelope.fill",
+            "semantic": "message",
+            "phrase": "sent you a message"
+        },
+        {
+            "id": "quote",
+            "label": "Quote",
+            "icon": "quote.bubble.fill",
+            "semantic": "quote",
+            "phrase": "quoted"
+        },
+        {
+            "id": "favorite",
+            "label": "Like",
+            "icon": "heart.fill",
+            "semantic": "favorite",
+            "phrase": "liked"
+        },
+        {
+            "id": "boost",
+            "label": "Boost",
+            "icon": "tapestry.boost",
+            "semantic": "boost",
+            "phrase": "boosted"
+        },
+        {
+            "id": "follow",
+            "label": "Follow",
+            "icon": "person.fill",
+            "semantic": "follow",
+            "phrase": "followed you"
+        },
+        {
+            "id": "follow-request",
+            "label": "Follow Request",
+            "icon": "person.badge.clock.fill",
+            "phrase": "requested to follow you"
+        },
+        {
+            "id": "subscribed-post",
+            "label": "New Post",
+            "icon": "bell.fill",
+            "phrase": "posted"
+        },
+        {
+            "id": "poll-ended",
+            "label": "Poll Ended",
+            "icon": "chart.bar.fill",
+            "phrase": "A poll by __NAME__ ended"
+        }
+    ]
+}

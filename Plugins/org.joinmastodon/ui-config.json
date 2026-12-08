@@ -25,6 +25,12 @@
             "value": "on"
         },
         {
+            "name": "includeRepliesToOthers",
+            "type": "switch",
+            "prompt": "Include Replies to Others",
+            "value": "on"
+        },
+        {
             "name": "includeFollowedHashtags",
             "type": "switch",
             "prompt": "Include Followed Hashtags",
@@ -33,7 +39,7 @@
         {
             "name": "includeMentions",
             "type": "switch",
-            "prompt": "Include Mentions From Others"
+            "prompt": "Show Mentions in Timeline"
         }
     ]
 }

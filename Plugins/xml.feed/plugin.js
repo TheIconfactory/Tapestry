@@ -1,8 +1,25 @@
 
 // xml.feed
 
+// The feed's title, or the host of the first usable URL when the title is missing or blank. Some feeds
+// publish an empty <title> (Yahoo! Sports, for one), and an empty name makes the app fall back to the
+// connector's name, which tells the user nothing about what they subscribed to.
+function feedName(title, ...urls) {
+    const name = title?.trim();
+    if (name) {
+        return name;
+    }
+    for (const url of urls) {
+        const host = url?.split("/")[2];
+        if (host) {
+            return host;
+        }
+    }
+    return null;
+}
+
 async function verify() {
-    let xml = await sendRequest(site)
+    let xml = await fetch(site).text()
     let jsonObject = await xmlParse(xml);
     
     if (jsonObject.feed != null) {
@@ -22,7 +39,7 @@ async function verify() {
                 baseUrl = feedAttributes.href;
             }
         }
-        const displayName = jsonObject.feed.title?.trim();
+        const displayName = feedName(jsonObject.feed.title, baseUrl, site);
         let icon = null;
         if (jsonObject.feed.icon != null) {
             icon = jsonObject.feed.icon;
@@ -31,7 +48,7 @@ async function verify() {
                 icon: icon,
                 baseUrl: baseUrl
             };
-            processVerification(verification);
+            return verification;
         }
         if (baseUrl != null && icon === null) {
             let siteUrl = baseUrl.split("/").splice(0,3).join("/");
@@ -41,7 +58,7 @@ async function verify() {
                 icon: icon,
                 baseUrl: baseUrl
             };
-            processVerification(verification);
+            return verification;
         }
         else {
             // try to get icon from the feed
@@ -67,7 +84,7 @@ async function verify() {
                     icon: icon,
                     baseUrl: baseUrl
                 };
-                processVerification(verification);
+                return verification;
             }
             else {
                 const verification = {
@@ -75,7 +92,7 @@ async function verify() {
                     icon: null,
                     baseUrl: baseUrl
                 };
-                processVerification(verification);
+                return verification;
             }
         }
         
@@ -86,7 +103,7 @@ async function verify() {
 // if (jsonObject.rss instanceof Object	&& jsonObject.rss.channel instanceof Object) { ... }
 
     const baseUrl = jsonObject.rss.channel?.link;
-    const displayName = jsonObject.rss.channel?.title?.trim();
+    const displayName = feedName(jsonObject.rss.channel?.title, baseUrl, site);
 
 // NOTE: In theory, the channel image could be used to get an icon for the feed. But some
 // use non-square images that look bad when squished. For example, the New York Times feed
@@ -98,7 +115,7 @@ async function verify() {
 //					icon: icon,
 //					baseUrl: baseUrl
 //				};
-//				processVerification(verification);
+//				return verification;
 //			}
     if (baseUrl != null) {
         let feedUrl = baseUrl.split("/").splice(0,3).join("/");
@@ -108,7 +125,7 @@ async function verify() {
             icon: icon,
             baseUrl: baseUrl
         };
-        processVerification(verification);
+        return verification;
     }
     else {
         const verification = {
@@ -116,13 +133,13 @@ async function verify() {
             icon: null,
             baseUrl: null
         };
-        processVerification(verification);
+        return verification;
     }
     }
     else if (jsonObject["rdf:RDF"] != null) {
         // RSS 1.0
         const baseUrl = jsonObject["rdf:RDF"].channel.link;
-        const displayName = jsonObject["rdf:RDF"].channel.title?.trim();
+        const displayName = feedName(jsonObject["rdf:RDF"].channel.title, baseUrl, site);
 
 // NOTE: In theory, you can get the icon from the RDF channel. In practice, places like
 // Slashdot haven't updated this image since the beginning of this century.
@@ -133,7 +150,7 @@ async function verify() {
 // 					icon: icon,
 // 					baseUrl: baseUrl
 // 				};
-// 				processVerification(verification);
+// 				return verification;
 // 			}
     let feedUrl = baseUrl.split("/").splice(0,3).join("/");
     let icon = await lookupIcon(feedUrl);
@@ -142,22 +159,21 @@ async function verify() {
         icon: icon,
         baseUrl: baseUrl
     };
-    processVerification(verification);
+    return verification;
     }
     else {
         // Unknown
-        processError(Error("Unknown feed format"));
+        throw new Error("Unknown feed format");
     }
 }
 
 
 async function load() {
-    const response = await sendConditionalRequest(site)
+    const response = await fetch.conditional(site).text()
 
     if (!response) {
         // null response means 304 Not Modified
-        processResults([]);
-        return;
+        return [];
     }
     
     let jsonObject = await xmlParse(response);
@@ -222,7 +238,6 @@ async function load() {
                 const urlClean = url.split("?").splice(0,1).join();
                 const urlParameters = url.split("?").splice(1).join("?");
                 if (urlParameters.includes("utm_id") || urlParameters.includes("utm_source") || urlParameters.includes("utm_medium") || urlParameters.includes("utm_campaign")) {
-                    console.log(`removed parameters: ${urlParameters}`);
                     url = urlClean;
                 }
             }
@@ -263,19 +278,11 @@ async function load() {
             }
 
             var identity = null;
-            if (entry.author != null) {
-                let authorName = entry.author.name;
-                if (authorName != null) {
-                    if (authorName instanceof Array) {
-                        authorName = authorName.join(", ");
-                    }
-                    else {
-                        authorName = authorName.trim();
-                    }
-                    identity = Identity.createWithName(authorName);
-                    if (entry.author.uri != null) {
-                        identity.uri = entry.author.uri;
-                    }
+            const entryAuthorName = authorText(entry.author);
+            if (entryAuthorName != null) {
+                identity = Identity.createWithName(entryAuthorName);
+                if (entry.author.uri != null) {
+                    identity.uri = entry.author.uri;
                 }
             }
             
@@ -342,7 +349,7 @@ async function load() {
             results.push(resultItem);
         }
 
-        processResults(results);
+        return results;
     }
     else if (jsonObject.rss != null && jsonObject.rss.channel != null) {
         // RSS 2.0
@@ -376,7 +383,6 @@ async function load() {
                 const urlClean = url.split("?").splice(0,1).join();
                 const urlParameters = url.split("?").splice(1).join("?");
                 if (urlParameters.includes("utm_id") || urlParameters.includes("utm_source") || urlParameters.includes("utm_medium") || urlParameters.includes("utm_campaign")) {
-                    console.log(`removed parameters: ${urlParameters}`);
                     url = urlClean;
                 }
             }
@@ -398,14 +404,8 @@ async function load() {
             }
 
             let identity = null;
-            let authorName = item["dc:creator"] ?? item["author"];
+            const authorName = authorText(item["dc:creator"] ?? item["author"]);
             if (authorName != null) {
-                if (authorName instanceof Array) {
-                    authorName = authorName.join(", ");
-                }
-                else {
-                    authorName = authorName.trim();
-                }
                 identity = Identity.createWithName(authorName);
                 identity.uri = feedUrl;
             }
@@ -477,7 +477,7 @@ async function load() {
             results.push(resultItem);
         }
 
-        processResults(results);
+        return results;
     }
     else if (jsonObject["rdf:RDF"] != null) {
         // RSS 1.0
@@ -503,7 +503,6 @@ async function load() {
                 const urlClean = url.split("?").splice(0,1).join();
                 const urlParameters = url.split("?").splice(1).join("?");
                 if (urlParameters.includes("utm_id") || urlParameters.includes("utm_source") || urlParameters.includes("utm_medium") || urlParameters.includes("utm_campaign")) {
-                    console.log(`removed parameters: ${urlParameters}`);
                     url = urlClean;
                 }
             }
@@ -513,14 +512,8 @@ async function load() {
             let content = extractString(item.description, true);
 
             let identity = null;
-            let authorName = item["dc:creator"];
+            const authorName = authorText(item["dc:creator"]);
             if (authorName != null) {
-                if (authorName instanceof Array) {
-                    authorName = authorName.join(", ");
-                }
-                else {
-                    authorName = authorName.trim();
-                }
                 identity = Identity.createWithName(authorName);
                 identity.uri = feedUrl;
             }
@@ -551,11 +544,11 @@ async function load() {
             results.push(resultItem);
         }
 
-        processResults(results);
+        return results;
     }
     else {
         // Unknown
-        processResults([]);
+        return [];
     }
 }
 
@@ -574,6 +567,23 @@ function attachmentForAttributes(mediaAttributes) {
         }
     }
     return attachment;
+}
+
+// An author's name as text, or null when there's none to find. The specs make it a string, but feeds also
+// nest Atom-style children in an RSS item (`<author><name>…</name></author>`, Google's Cloud blog), and any
+// of these can repeat, which joins the names.
+function authorText(node) {
+    if (node instanceof Array) {
+        const names = node.map(authorText).filter(name => name != null);
+        return names.length > 0 ? names.join(", ") : null;
+    }
+    if (typeof(node) == "string") {
+        return node.trim();
+    }
+    if (node?.name != null) {
+        return authorText(node.name);
+    }
+    return null;
 }
 
 function extractString(node, allowHTML = false) {
@@ -634,10 +644,7 @@ function extractString(node, allowHTML = false) {
                 }
             }
         }
-        else {
-            console.log(node);
-        }
     }
-	
+
     return null;
 }

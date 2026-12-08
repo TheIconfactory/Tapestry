@@ -16,6 +16,36 @@ Each Tapestry release may add, change, or remove API. A connector opts into a re
 
 The list below summarizes what changed at each version so you can upgrade an older connector. Throughout the rest of this document, the **Compatibility** notes spell out the details for each item. When upgrading, start at your connector's current `minimum_app_version` and work forward.
 
+### 2.1
+
+**Actions are labeled with `label`.** An action's displayed text in `actions.json` is now `label`, matching the rest of the API; `name` still works. See [actions.json](#actionsjson).
+
+**Activity.** A connector can report what happens *to* the user — replies, mentions, likes, follows — by declaring its types in [`activities.json`](#activitiesjson) and returning [`Activity`](#activity-1) objects from `load()` alongside its items. See [Activity](#activity) in Concepts.
+
+**Semantics are shared.** The `semantic` vocabulary actions use now also describes activity types, and gains `mention`, `follow`, and `message`. See [Semantics](#semantics).
+
+**An action with no icon goes to the overflow menu.** An action with no icon of its own, and none from its `destructive` flag, its semantic or its role, is listed in the item's "…" menu rather than drawn as a blank button. Applies whatever the connector's `minimum_app_version`. See [actions.json](#actionsjson).
+
+**Annotations can be prominent.** An annotation marked [`prominent`](#prominent-boolean) is drawn as a pill, for what an item is to the user: a reply to them, a mention, a private message. Older versions show it as plain text.
+
+**Identities have a description.** An `Identity` can carry a short [`description`](#description-string), such as a follower count, shown under the name where a person is shown as a card of their own, as the follower in Activity's "followed you" is.
+
+**OAuth follows the standard more closely.** The client secret is no longer sent to the `oauth_authorize` endpoint, only to `oauth_token`, so `oauth_authorize_omit_secret` is gone (it's always omitted now). And the authorization callback must return the `state` Tapestry sent, as OAuth requires; a callback without it is refused.
+
+**A throw is a failure whether or not the function is `async`.** Before 2.1, an `Error` thrown by a 2.0 interface function declared without `async` was treated as a connector crash, offering to disable the feed; it now fails that call like any other throw. See [Interface Functions](#interface-functions).
+
+**What a function stores is kept only if it succeeds.** With `minimum_app_version` >= 2.1, changes to stored state made with [`setItem`](#setitem) or [`clearItems`](#clearitems) is discarded if `load` ultimately fails with an error or timeout. Before, the state was saved right away, but connectors using `setItem` for a crusor could lose their place if the current `load` failed to finish or import correctly.
+
+**Connectors can be retired.** A `retired` object in `plugin-config.json` marks a connector whose service no longer works with Tapestry: its feeds say why, and nothing offers it for new feeds. Read by Tapestry 2.1 and later whatever the connector's `minimum_app_version`. See [Retiring a connector](#retiring-a-connector).
+
+**Binary data.** [`fetch()`](#fetch) sends bytes: its `body:` can be a `Uint8Array` (or any typed array), a `DataView` or an `ArrayBuffer`. And it reads them: [`.bytes()`](#reading-the-response) resolves to the body as a `Uint8Array`.
+
+**Random bytes and cryptography.** [`crypto.getRandomValues()`](#cryptogetrandomvalues) fills a typed array with secure random bytes. [`require("node:crypto")`](#nodecrypto) provides the part of Node's `crypto` module a binary protocol needs: SHA-1, SHA-256 and SHA-512 hashes, and AES in ECB or CBC mode.
+
+**Password settings.** A [`ui-config.json`](#ui-configjson) input can have the type `"password"`. Its value is kept in the keychain, not with the feed's other settings, and is entered in a secure text field.
+
+**Each input says whether it needs verifying.** A [`ui-config.json`](#ui-configjson) input marked `verify` makes the feed verify again when it changes, and other inputs don't. This replaces `verify_variables`, which made every input do so and is now deprecated; marking any input overrides it. Read by Tapestry 2.1 and later, whatever the connector's `minimum_app_version`.
+
 ### 2.0
 
 2.0 is the largest change since 1.0, with the big headlines being a **return-based interface** and a new **composing** capability — plus supporting additions to items and actions and the JavaScript environment.
@@ -111,7 +141,7 @@ Two properties shape what an action is:
 
   * **role** — what kind of action it is, and what its result means. A role-less action typically mutates an item in place; a [`context`](#action-roles) action returns a conversation thread; a [`refresh`](#action-roles) action re-fetches a single item; a [`compose`](#action-roles) action returns a [`Draft`](#draft) which opens the composer.
   * **target** — what the action operates on. This also defines the object (or lack thereof) that Tapestry hands to `performAction` as its second argument. It's defined by the specific array in which the action lives within `actions.json`: [`items`](#action-targets) (a timeline item), `drafts` (a composer submit), or `feeds` (the account itself).
-  * **semantic** — optionally, which *gesture* the action performs in Tapestry's cross-service vocabulary ([`boost`, `favorite`, `keep`, …](#action-semantics)) — this is what earns it a standard keyboard shortcut and a consistent button position across services.
+  * **semantic** — optionally, which *gesture* the action performs in Tapestry's cross-service vocabulary ([`boost`, `favorite`, `keep`, …](#semantics)) — this is what earns it a standard keyboard shortcut and a consistent button position across services (see [Action Semantics](#action-semantics)).
 
 That single dispatch point — `performAction` — is what most interaction is built on. See [`actions.json`](#actionsjson) for the full schema, the roles, the targets, and presentation options.
 
@@ -122,6 +152,43 @@ Item actions bring interactivity to items in the timeline such as boosting, favo
 A [`PollAttachment`](#pollattachment) on an item renders as a poll — its options, vote counts, and an optional countdown. To make it interactive and allow the user to **vote** in the poll, every [`PollOption`](#polloption) needs an `id` and the poll's `action` must be set to an [`items` action](#action-targets) id defined in your `actions.json`. When the user picks an option and taps Vote, Tapestry will then run that action through [`performAction`](#performaction) with the chosen option `id` as the value (the 3rd parameter of `performAction`); the connector code submits the vote and returns the updated item to reflect the vote in the timeline. Whether the poll stays votable afterward — for a service that lets people change their vote — is up to the connector. See [Voting](#voting) for the full round-trip.
 
 Voting, then, is just an [action](#actions) the poll routes to. And a poll isn't only something you *read*: a connector whose service supports it can let the user **create** one while [composing](#composing), by allowing a `poll` attachment in [`draft.rules.attachments`](#rules--attachments). The same `PollAttachment` shape crosses the bridge both ways — read as results, written as a new poll.
+
+### Activity
+
+**Activity** is what happens *to* the user: someone replied, mentioned them, liked their post, or followed them. Report it by returning [`Activity`](#activity-1) objects from [`load()`](#load), in the same array as your items.
+
+```javascript
+const activity = Activity.create("reply", notification.id, notification.date);   // type, uri, date
+activity.subject = replyItem;   // what it's about
+activity.author = replier;      // who did it
+```
+
+  * **type** — one of the types declared in [`activities.json`](#activitiesjson), which gives each its label, icon, and wording.
+  * **subject** — an `Item` or an `Identity`. Omit it when the type says it all. A follow has no subject: the follower is its `author`.
+  * **author** — an `Identity`. Omit it when it's the subject item's own author, as for a reply.
+
+The `uri` identifies the event within its type, so it must be unique and stable across loads: a collision merges two activities, and a changing value duplicates one on every load. The `date` is when it happened by the service's clock, not the current time. If an activity arrives again with a different date, the earliest is kept. A service whose ids update in place (one id per thread, say) gets the latest state replacing the old in place, keeping its first date; to make a change count as a new activity, put something that changes (an updated-at, a comment id) into the `uri`.
+
+Return activities on every load, whatever settings decide which posts appear in the timeline. To remove one, return [`Activity.delete(type, uri)`](#removing-an-activity); an activity that stops appearing isn't removed.
+
+> **Compatibility:** Requires `minimum_app_version` >= 2.1.
+
+### Semantics
+
+A **semantic** names a gesture in Tapestry's shared vocabulary, so it's treated the same way on every service. [Actions](#action-semantics) and [activity types](#activitiesjson) can both declare one: on an action it's what the user does, and on an activity type it's what someone did to the user. A semantic that doesn't apply in a context, or that Tapestry doesn't recognize, is ignored.
+
+| `semantic` | On an action | On an activity type |
+|---|---|---|
+| `reply` | reply | replied to you |
+| `boost` | share to your followers | boosted your post |
+| `quote` | share with your commentary | quoted your post |
+| `favorite` | favorite, like | favorited your post |
+| `keep` | bookmark, save | *ignored* |
+| `mention` | address someone; stands in for `reply` | mentioned you |
+| `follow` | *ignored* | followed you |
+| `message` | *ignored* | sent you a private message (a direct message; Mastodon's private mention) |
+
+Activity of the `reply`, `quote`, `mention`, and `message` types is what the user is likely to answer, so Tapestry also shows it among their mentions.
 
 ### Composing
 
@@ -219,9 +286,9 @@ The `options` array holds only the options the user actually filled in, in order
 
 #### Editing an existing post
 
-Editing needs no special support: it's an ordinary [`compose`](#action-roles) action on an item that returns a `Draft` **already filled in**, plus a submit action of its own. Tapestry never learns that it's an edit — it opens the same composer with the same rules — so round-trip whatever identifies the post in [`draft.metadata`](#metadata-dictionary-4) and read it back in your submit function.
+Editing needs no special support: it's an ordinary [`compose`](#action-roles) action on an item that returns a `Draft` **already filled in**, plus a submit action of its own. Tapestry never learns that it's an edit — it opens the same composer with the same rules — so round-trip whatever identifies the post in [`draft.metadata`](#metadata-dictionary-5) and read it back in your submit function.
 
-Seed the existing attachments as ordinary media objects carrying a `url` rather than a `file`, each with the service's own reference in its [`metadata`](#metadata-dictionary-1) — which is exactly what your read side already builds, so `postForItem(status).attachments` is usually the seed. **No bytes move**: Tapestry displays remote media through the same cached path the timeline uses, lazily and only for what's shown, and never re-uploads it. Everything else follows from that — the composer won't upload an attachment that's already hosted, alt text and focus point seed the live-editable values, and a seeded attachment sits alongside a freshly picked one with no special case.
+Seed the existing attachments as ordinary media objects carrying a `url` rather than a `file`, each with the service's own reference in its [`metadata`](#metadata-dictionary-2) — which is exactly what your read side already builds, so `postForItem(status).attachments` is usually the seed. **No bytes move**: Tapestry displays remote media through the same cached path the timeline uses, lazily and only for what's shown, and never re-uploads it. Everything else follows from that — the composer won't upload an attachment that's already hosted, alt text and focus point seed the live-editable values, and a seeded attachment sits alongside a freshly picked one with no special case.
 
 Declare your rules as usual, but **omit the attributes the service won't let you change** on an edit — and drop any attribute whose [`availableWhen`](#rules--setting-attributes) points at one you omitted, or it can never unlock. A value that's immutable but worth showing (a quote, say) can be seeded as an attachment and simply never sent.
 
@@ -303,7 +370,7 @@ A unique URI for the item on the Internet. Used to show details in a browser (as
 
 #### date: Date (required)
 
-The date and time when the post was created.
+The date and time when the post was created. A date up to a day ahead is treated as the moment the item arrived. One further ahead is ignored until it's that close.
 
 #### title: String
 
@@ -382,6 +449,61 @@ You may optionally pass the time the removal happened as a second argument — `
 > **Compatibility:** Requires `minimum_app_version` >= 2.0; ignored by older versions.
 
 ---
+### Activity
+
+Something that happened to the user — see [Activity](#activity) in Concepts. Return activities from `load()`, mixed in with items.
+
+```javascript
+const activity = Activity.create("reply", notification.id, new Date(notification.created_at));
+activity.subject = replyItem;
+activity.author = identity;
+```
+
+#### type: String (required)
+
+The `id` of a type declared in [`activities.json`](#activitiesjson). First in `create` because it's the broadest thing about an activity. An activity of a type the manifest doesn't declare is kept but not shown, since another device may run a connector version that declares it.
+
+#### uri: String (required)
+
+Identifies the event within its type: unique per event and stable across loads.
+
+#### date: Date (required)
+
+When it happened, by the server's clock. A future date from `load()` is handled the same as an item's [`date`](#date-date-required). An activity more than 30 days old is dropped, so there's no need to page back further.
+
+#### subject: Item or Identity
+
+What the activity is about. Build it with `Item.create` or `Identity.create`: unlike other properties, a subject must carry its `kind` (which the factories set), because it can be either. A subject without one is ignored. A follow has no subject: the follower goes in `author`. A subject item is shown with its activity but isn't added to the timeline; a post that belongs there too is returned as an item as well, and the two are kept up to date together.
+
+#### author: Identity
+
+Who did it. May be omitted when it's the subject item's own author. For a follow, it's the follower.
+
+#### shortcodes: Dictionary
+
+Custom emoji in the `author`'s name, like an item's [`shortcodes`](#shortcodes-dictionary). A subject item carries its own.
+
+#### actions: Set
+
+The ids of the [`activities` actions](#action-targets) this activity offers, such as accepting a follow request. An activity with actions of its own is always its own row, never grouped with others.
+
+#### metadata: Dictionary
+
+A `[String: String]` bag of whatever your code needs later, like an item's [`metadata`](#metadata-dictionary).
+
+#### Removing an Activity
+
+Return a removal created with `Activity.delete()`, the counterpart of [`Item.delete()`](#removing-an-item). It takes the `type` and `uri` the activity was created with, because the type is part of its identity:
+
+```javascript
+const removal = Activity.delete("follow-request", notification.id);
+```
+
+Like `Item.delete`, it takes an optional trailing `date`, defaulting to now, and the newer-dated of a removal and an activity with the same type and `uri` wins.
+
+> **Compatibility:** `Activity` requires `minimum_app_version` >= 2.1; ignored by older versions.
+
+---
 ### Identity
 
 An `Item` can have a author that indicates how the content was created. It can be a person, a woman, a man, a camera, or a TV. The information is used to present an avatar and display name in the timeline. Feed verification can also optionally return an `accountIdentity`.
@@ -417,6 +539,17 @@ A string containing the URL for the creator’s avatar on the Internet. A Base64
 
 A unique URI for the creator on the Internet. Can be an individual’s account page, bot, or other type of creator. Will be used to show details for the creator if the URI can be converted to a browsable URL.
 
+#### description: String
+
+A short line of plain text that helps someone decide about this person, such as a follower count or the start of a bio. It may contain shortcodes. It shows under the name where a person is shown as a card of their own, such as the follower in Activity's "followed you", and it can be left out. Keep it to a line or two: longer text is cut off.
+
+```javascript
+activity.author = identity;
+activity.author.description = "1,204 followers · 83 posts";
+```
+
+> **Compatibility:** Read by Tapestry 2.1 and later, whatever the connector's `minimum_app_version`; earlier versions ignore it.
+
 ---
 ### Annotation
 
@@ -442,6 +575,16 @@ A string containing a URL for the annotation’s icon. If no icon is specified o
 #### uri: String
 
 A URI with more information about the annotation. For things like boosts/reposts/reblogs that are done by an account the user follows, a link to the account listed in the annotation would be appropriate.
+
+#### prominent: Boolean
+
+Marks an annotation that should stand out: one that says what the item is to the user, such as a reply to them or a private message. Tapestry draws it as a pill in the item's own colors and in capitals, whatever its casing, below the item's other annotations, so these posts are easy to spot on every service. Leave it off for the rest: "Bob Boosted" says how a post arrived, and a visibility label ("Followers only") says who can see it. Annotations that aren't prominent show as written. Older versions of Tapestry show a prominent annotation as plain text. (Added in Tapestry 2.1.)
+
+```javascript
+const label = Annotation.createWithText("REPLY");
+label.prominent = true;
+post.annotations = [label];
+```
 
 ---
 ### MediaAttachment
@@ -724,7 +867,7 @@ Posts to display above the composer for context — for a reply, the post being 
 
 Content embedded *in* the post, shown **below** the editor (contrast with `context`, which shows above it). Three kinds ride here: an [`Item`](#item) is a **quote**, a `kind: "media"` object is a user-picked **media** attachment (see [Composing → Media](#media)), and a `kind: "poll"` object is a **poll** the user built (see [Composing → Polls](#polls)). To quote, put the [`Item`](#item) being quoted into the array. It mirrors the read side, where an embedded `Item` in [`item.attachments`](#attachments-array-of-mediaattachment-and-linkattachment-and-item-and-pollattachment) is likewise a quoted post — so a quote crosses the bridge in exactly the same shape whether it's being read or composed.
 
-`attachments` is for **display** — the composer renders the embedded `Item` as a quote preview. To *build* the quote at submit, don't dig the reference back out of the attachment: when you build the draft (you already have the item in hand), stash the identifiers you need in the draft's own [`metadata`](#metadata-dictionary-1) — exactly as you carry a reply's references there. Same split as `context` vs. the reply refs: the post to *show* rides `attachments`, the reference you *post with* rides `metadata`.
+`attachments` is for **display** — the composer renders the embedded `Item` as a quote preview. To *build* the quote at submit, don't dig the reference back out of the attachment: when you build the draft (you already have the item in hand), stash the identifiers you need in the draft's own [`metadata`](#metadata-dictionary-2) — exactly as you carry a reply's references there. Same split as `context` vs. the reply refs: the post to *show* rides `attachments`, the reference you *post with* rides `metadata`.
 
 Beyond a quote (a single embedded post), the array holds any **media** attachments the user picked — each a `kind: "media"` object, read at submit ([Composing → Media](#media)) — and a **poll** the user built, a `kind: "poll"` object ([Composing → Polls](#polls)). It can carry several as the connector's [attachment rules](#rules--attachments) allow (multiple media, a poll alongside media, or media alongside a quote).
 
@@ -744,7 +887,7 @@ A `[String: String]` map holding the user's current choice for each *setting att
 
 Connector-declared rules that tell the composer how to behave for this draft: which content fields it offers and how they're counted, and the *setting attributes* it presents (visibility, language, per-post permissions, …). Unlike the properties above, these are not user content — the app reads them to drive the composer — so set what applies and omit the rest.
 
-**These rules describe what the composer offers the *user*, not a schema the draft must satisfy.** Your connector hands back a draft in whatever shape it likes — body, attributes, and even attachments already in place — and the rules then govern only what the user may *add*, change, and combine, and when Post enables. Omitting a rule removes that *editing* affordance without removing anything the connector pre-placed: attach a quote or an image and declare no matching attachment slot, and the content still rides along and posts — the user just can't add more of that kind. (So the same `rules` both drive the editor and, by omission, let a connector deliver ready-made content the user can't touch.)
+**These rules describe what the composer offers the *user*, not a schema the draft must satisfy.** Your connector hands back a draft in whatever shape it likes — body, attributes, and even attachments already in place — and the rules then govern only what the user may *add*, change, and combine, and when Post enables. Omitting a rule removes that *editing* affordance without removing anything the connector pre-placed. Attachments are the exception: once you declare attachment combinations, what the post carries — pre-placed attachments included — must fit one of them for Post to enable, so a kind you pre-place needs a slot in a combination that also holds whatever else the post may carry. Declare no attachment rules at all, and pre-placed attachments post as they are. (See [Attachments](#rules--attachments).)
 
 ##### rules — content fields and character counting
 
@@ -855,9 +998,11 @@ app never touches: packing the attachments into the wire format at submit, and f
 transform functions.
 
 The **offered set is implicit** — an attachment type is offerable if and only if it appears somewhere in these
-rules. There is no separate "allowed types" list. And since these rules gate only what the *user* can do, omitting
-a type (or omitting `attachments` entirely) is how you *prevent* the user attaching that kind — while your connector
-stays free to pre-attach it in the draft it hands back (see the editor-vs-draft note under [rules](#rules-object)).
+rules. There is no separate "allowed types" list. Omitting a type is how you *prevent* the user attaching that kind. But
+the rules also decide whether the post can be submitted, and that counts *everything* attached, including attachments
+your connector pre-placed in the draft: each must fit a slot in one combination with the rest. So pre-place only what
+your combinations can hold. Omitting `attachments` entirely leaves a post unconstrained, so whatever you pre-place
+posts as is.
 
 The attachment types (referenced by these flat string names):
 
@@ -1058,7 +1203,7 @@ A FileAsset stays valid as long as you keep a reference to it (holding one acros
 
 The Tapestry app will call the following functions in `plugin.js` when it needs the script to read or write data. If no implementation is provided, no action will be performed. For example, some sources will not need to `verify()` themselves.
 
-These functions are asynchronous (they may be declared `async` and/or return a Promise). `load()`, `performAction()`, and `verify()` report their results by returning a value, and report a failure by throwing an `Error`.
+These functions are asynchronous (they may be declared `async` and/or return a Promise). `load()`, `performAction()`, and `verify()` report their results by returning a value, and report a failure by throwing an `Error`. A function declared without `async` that throws fails the same way as one that does. An error thrown later, from a callback or timer that runs after the function has returned, belongs to no call: Tapestry treats it as a connector error and offers to disable the feed.
 
 ---
 ### verify
@@ -1099,7 +1244,7 @@ Implement this function to load new data and return it as an `Array` of `Item` o
 
 Optionally, you can deliver items incrementally — for example, from several separate requests — by calling `processResults()` as each batch arrives; returning from `load()` always ends the load.
 
-The array may also include *removals* if the connector can discover that content has been deleted — see [Removing an Item](#removing-an-item).
+The array may also include *removals* if the connector can discover that content has been deleted — see [Removing an Item](#removing-an-item) — and [activities](#activity), which report what happened to the user.
 
 > **Compatibility:** When `minimum_app_version` < 2.0, `load()` returns nothing — results are delivered with `processResults()`, the load ends when its `isComplete` flag is true, and errors are reported with `processError()`.
 
@@ -1117,6 +1262,8 @@ Tapestry calls this function when an action needs to be performed by the connect
 Most data an action requires can be set in (and then read from) `item.metadata` or any other item property as needed and so most actions do not need an `actionValue`, however one notable exception is [Voting](#voting) in a poll.
 
 After performing the action, return the result that is expected based on the target and/or role: an updated `Item`, an `Array` of `Item`s (for context actions), or nothing. Throw an `Error` to report a failure. The array may also include *removals* to delete items — for example, a "delete post" action returns a removal for the post. See [Removing an Item](#removing-an-item).
+
+An `activities` action returns the updated [`Activity`](#activity), an [`Activity.delete(type, uri)`](#removing-an-activity), or an `Array` of them. Its type is part of an activity's identity, so answering one with another type means returning both: the removal and the new activity. A new activity that a later `load()` also finds needs a `uri` both can compute, so that it's one event; a service's notification id usually isn't known yet. When the event was already handled somewhere else, return the removal rather than throwing, so its row goes instead of showing a failure.
 
 An action with the [`compose`](#action-roles) role returns a [`Draft`](#draft) instead of items, which opens the composer, and the composer's *submit* actions (in the [`drafts` target](#action-targets)) receive that `Draft`. See [Composing](#composing) for the full flow, including media.
 
@@ -1186,7 +1333,7 @@ async function uploadAttachment(file, attachedAs) {
 }
 ```
 
-**`UploadedAsset.create(file, metadata)`** builds the return value: `file` is the actual uploaded bytes (the fitted [`FileAsset`](#fileasset)) and `metadata` is any object holding your service ref (an id, a blob cid — opaque to the app). At submit, that same `metadata` is on the attachment for you to reference (see [Composing → Media](#media)).
+**`UploadedAsset.create(file, metadata)`** builds the return value: `file` is the actual uploaded bytes (the fitted [`FileAsset`](#fileasset)) and `metadata` is an object of `String` values holding your service ref (an id, a blob cid — opaque to the app). As with an item's [`metadata`](#metadata-dictionary), numbers and booleans become strings, and any other value (a nested object, an array, `null`) is dropped with a note in the log; to keep an object, `JSON.stringify` it. At submit, that same `metadata` is on the attachment for you to reference (see [Composing → Media](#media)).
 
 It's important to return the modified file to prevent accidental re-uploads and to support future capabilities like allowing the user to save drafts for later.
 
@@ -1217,7 +1364,7 @@ There is also one specialized variant: **[`fetch.conditional`](#fetchconditional
   * params: `Dictionary` of query parameters — each key and value is percent-encoded for you and appended to the URL's query.
   * method: `String` HTTP method, for anything the verb presets don't cover. The default is "GET".
   * **at most one** body option:
-      * body: `String` sent as-is (literal — Tapestry never rewrites your body content), or a [`FileAsset`](#fileasset) whose bytes are streamed as the raw request body (its `mimeType` becomes the Content-Type unless a header overrides it).
+      * body: `String` sent as-is (literal — Tapestry never rewrites your body content), or a [`FileAsset`](#fileasset) whose bytes are streamed as the raw request body (its `mimeType` becomes the Content-Type unless a header overrides it), or bytes: a `Uint8Array` (or any typed array), a `DataView` or an `ArrayBuffer`, sent exactly as they are, with the Content-Type `application/octet-stream` unless a header overrides it. Bytes require `minimum_app_version` >= 2.1.
       * json: any value — serialized with `JSON.stringify` and sent with `content-type: application/json`.
       * form: `Dictionary` — URL-encoded and sent with `content-type: application/x-www-form-urlencoded`.
       * multipart: `Array` of parts, each `{ name, value }` (a text field) or `{ name, file, filename, contentType }` (a [`FileAsset`](#fileasset) part) — sent as `multipart/form-data`. (A part's own `contentType` overrides the file's `mimeType`; the two names are deliberately different — a part header vs. the asset's media type.)
@@ -1262,6 +1409,7 @@ await fetch.post(`${site}/posts/favorites`, { form: { id } });
 const post = await fetch(url).json();       // the parsed JSON body
 const text = await fetch(url).text();       // the decoded body text (UTF-8, with charset/8-bit fallbacks)
 const file = await fetch(url).file();       // the body kept as a FileAsset (bytes stay in the app)
+const bytes = await fetch(url).bytes();     // the body's bytes, as a Uint8Array (2.1)
 const response = await fetch(url).response();   // the whole exchange — status, headers, body accessors
 await fetch.post(url);                      // no reader — "just make sure it worked"
 ```
@@ -1281,6 +1429,7 @@ However many readers you touch, only ONE request is sent — and the body can be
   * headers.get(name): `String` header value, case-insensitive, or `null`.
   * text() / json(): `Promise` for the decoded body / parsed JSON (async — the body isn't read until you ask). Text is decoded as UTF-8, falling back to the response's declared charset and then common 8-bit encodings, so a Latin-1 or Shift-JIS feed decodes correctly rather than as mojibake.
   * file(): the body as a [`FileAsset`](#fileasset).
+  * bytes(): `Promise` for the body's bytes as a `Uint8Array`, exactly as they arrived. For a binary protocol; to pass a file along to another request, `file()` keeps the bytes out of JavaScript. A body over 64 MB rejects with a `RangeError`; use `file()` for one that large. Requires `minimum_app_version` >= 2.1.
 
 #### Errors
 
@@ -1347,7 +1496,7 @@ Your own body and header content is otherwise sent **literally** — Tapestry do
 
 An [HTTP conditional request](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Conditional_requests) — replacing [`sendConditionalRequest()`](#sendconditionalrequest) for connectors targeting 2.0 and later, and GET-only by definition. Tapestry records the modified date and/or etag the server returns for each `url` and automatically sends it with your next conditional request for that same `url`.
 
-The name changes what the readers return: on an `HTTP 304 Not Modified`, `.text()`, `.json()`, and `.file()` resolve to **`null`** (an empty body is `""`, so the two are distinguishable), and `.response()` resolves with `status` 304.
+The name changes what the readers return: on an `HTTP 304 Not Modified`, `.text()`, `.json()`, `.file()`, and `.bytes()` resolve to **`null`** (an empty body is `""`, so the two are distinguishable), and `.response()` resolves with `status` 304.
 
 ```javascript
 async function load() {
@@ -1370,7 +1519,7 @@ For feed-like data sources (such as RSS), this often results in a very significa
 
 `assetType(asset) → Promise`
 
-Classifies a [`FileAsset`](#fileasset) by its actual bytes, resolving to a media-kind `String` — `"image"`, `"animation"`, `"video"`, or `"audio"` — or `null` when the bytes aren't a recognized media type. It reads the file rather than trusting the name or `mimeType`, so a mislabeled file still classifies by what it really is. `await` it.
+Classifies a [`FileAsset`](#fileasset) by its actual bytes, resolving to a media-kind `String` — `"image"`, `"animation"`, `"video"`, or `"audio"` — or `undefined` when the bytes aren't a recognized media type. It reads the file rather than trusting the name or `mimeType`, so a mislabeled file still classifies by what it really is. `await` it.
 
 Use it to branch by kind — to pick an endpoint, or choose which transform to run:
 
@@ -1487,7 +1636,7 @@ images.push({ image: blob, alt: attachment.text ?? "", aspectRatio: { width, hei
 
 `sharable(asset) → Promise`
 
-Resolves to a copy of a [`FileAsset`](#fileasset) with its location and other identifying metadata removed — GPS coordinates and camera/device identity — without re-compressing it: images keep their quality (lossless for JPEG/HEIC, pixel-for-pixel otherwise), and a movie or audio clip has its container rewritten rather than being re-encoded. Idempotent: an already-stripped asset resolves to itself.
+Resolves to a copy of a [`FileAsset`](#fileasset) with its location and other identifying metadata removed — GPS coordinates and camera/device identity — without re-compressing it: images keep their quality (lossless for JPEG/HEIC, pixel-for-pixel otherwise), and a movie or audio clip has its container rewritten rather than being re-encoded. The exception is an image in a format Tapestry can read but not write (HEIF, JPEG XL, camera RAW, …): there's no way to strip it in place, so it's converted to JPEG (or PNG, when it has transparency) — its `mimeType` and `filename` extension change to match. Idempotent: an already-stripped asset resolves to itself.
 
 You rarely need this. Media the **user picks** is already stripped before your connector ever sees it (see [`FileAsset`](#fileasset) → Privacy). `sharable()` is here for the case where you re-host content you fetched yourself with [`fetch(url).file()`](#reading-the-response) — not stripped, because it's treated as external — and want to guarantee it carries no location before you upload it.
 
@@ -1573,7 +1722,7 @@ function verify() {
 
 This performs an [HTTP conditional request](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Conditional_requests). 
 
-The behavior is nearly identical to `sendRequest()` with one very important difference: If `fullResponse` is false or unspecified and the server responds with an `HTTP 304 Not Modified` response, the value returned by the promise will be `null`.
+The behavior is nearly identical to `sendRequest()` with one very important difference: If `fullResponse` is false or unspecified and the server responds with an `HTTP 304 Not Modified` response, the value returned by the promise will be `undefined`.
 
 The purpose of this is to make it faster to check when content has changed since the last time it was requested. Internally the request's `url` is used as a key to record the modified date and/or etag as returned by the server. That information is then automatically added to the headers of your next conditional request for that same `url` so the server can know how to respond.
 
@@ -1590,7 +1739,7 @@ For feed-like data sources (such as RSS), this often results in a very significa
 
   * url: `String` with a path to an HTML page
   
-Returns a `Promise` with a resolve handler that includes a `String` parameter with a path to an icon for the page. If no icon can be found, a `null` value is returned.
+Returns a `Promise` with a resolve handler that includes a `String` parameter with a path to an icon for the page. If no icon can be found, `undefined` is returned.
 
 ---
 ### processResults
@@ -1833,7 +1982,9 @@ This is the same link detection the composer uses to auto-discover link-card att
 
 Items can be removed by passing a `null` value. Each store (local and synced) is limited to 100,000 total characters; a write that would exceed the cap is ignored. Synced storage is best-effort — treat it as a cache that can be cleared or arrive from another device — and it's for small values (a set of preferences, a short history), not bulk data.
 
-> **Compatibility:** The `synced` argument requires `minimum_app_version` >= 2.0; older connectors get local storage only (a stray third argument is ignored).
+Anything a function stores is kept only if it succeeds, and anything `load` stores only once its items are saved. Until then the function sees its own values and nothing else does. If it doesn't succeed, the next call sees the old values, so it's safe to store your place in a feed before `load` finishes.
+
+> **Compatibility:** The `synced` argument requires `minimum_app_version` >= 2.0; older connectors get local storage only (a stray third argument is ignored). Keeping a value only if the function succeeds requires `minimum_app_version` >= 2.1; older connectors' values are kept as soon as they're stored.
 
 ---
 ### getItem
@@ -1843,7 +1994,7 @@ Items can be removed by passing a `null` value. Each store (local and synced) is
   * key: `String` a key for the value that was stored.
   * synced: `Boolean` (optional, default `false`). Reads the **synced** store when `true`. It must match the store the value was written with — there is no fallback between local and synced.
 
-Returns the `String` that was saved for that key in that store, or `null` if none.
+Returns the `String` that was saved for that key in that store, or `undefined` if none.
 
 > **Compatibility:** The `synced` argument requires `minimum_app_version` >= 2.0.
 
@@ -1852,7 +2003,7 @@ Returns the `String` that was saved for that key in that store, or `null` if non
 
 `clearItems()`
 
-All items in the feed's storage are removed — both the local and synced stores.
+All items in the feed's storage are removed — both the local and synced stores. Like [`setItem`](#setitem), this is kept only if the function succeeds.
 
 ---
 ### sleep
@@ -1901,6 +2052,52 @@ Returns a new, randomly generated UUID `String` (for example, `"9b2e5c1a-4f7d-4a
 > **Compatibility:** Requires `minimum_app_version` >= 2.0.
 
 ---
+### crypto.getRandomValues
+
+`crypto.getRandomValues(typedArray) → typedArray`
+
+Fills an integer typed array (`Uint8Array`, `Int32Array`, `BigUint64Array` and the like) with cryptographically secure random bytes, in place, and returns the same array. Use it for keys, nonces and padding. This matches the standard browser and Node.js `crypto.getRandomValues()`, including its limits:
+
+  * A `Float32Array`, `Float64Array`, `DataView` or anything that isn't a typed array throws an error named `TypeMismatchError`.
+  * An array of more than 65,536 bytes throws an error named `QuotaExceededError`. Fill a larger one in pieces with `subarray()`.
+
+```javascript
+const nonce = crypto.getRandomValues(new Uint8Array(16));
+```
+
+> **Compatibility:** Requires `minimum_app_version` >= 2.1.
+
+---
+### node:crypto
+
+`require("node:crypto") → Object`
+
+Hashes and ciphers, for services that speak a binary protocol. They're a small part of Node.js's `crypto` module, with the same names, arguments, behavior and errors (each error's `code` is Node's), so connector code that uses them also runs under Node and can be tested there. See [Node's documentation](https://nodejs.org/api/crypto.html) for the details of each function.
+
+```javascript
+const { createHash, createCipheriv } = require("node:crypto");
+
+const digest = createHash("sha256").update(bytes).digest();   // a Uint8Array of 32 bytes
+const hex = createHash("sha1").update("text").digest("hex");   // a hex String
+
+const cipher = createCipheriv("aes-256-ecb", key, null).setAutoPadding(false);
+const block = cipher.update(sixteenBytes);                      // 16 bytes in, 16 bytes out
+```
+
+Only these are provided; everything else in Node's module is absent:
+
+  * **`createHash(algorithm)`**, with the algorithm `"sha1"`, `"sha256"` or `"sha512"`. The hash's `update(data)` adds data and returns the hash, so calls chain. `digest()` returns the hash's bytes, and `digest("hex")` returns them as a hex string; other encodings throw. A hash can be digested once.
+  * **`createCipheriv(algorithm, key, iv)`** and **`createDecipheriv(algorithm, key, iv)`**, with the algorithm `"aes-128-ecb"`, `"aes-192-ecb"`, `"aes-256-ecb"`, `"aes-128-cbc"`, `"aes-192-cbc"` or `"aes-256-cbc"`. The key is 16, 24 or 32 bytes to match. The iv is 16 bytes for CBC and `null` for ECB. The cipher's `update(data)` returns the output so far, and `final()` returns the rest. `setAutoPadding(false)` turns off PKCS#7 padding (it's on by default); unlike Node, call it before the first `update()`. A decipher whose padding is wrong throws an error with the `code` `"ERR_OSSL_BAD_DECRYPT"` from `final()`.
+
+Data and keys can be a `String` (as UTF-8), a typed array, a `DataView` or an `ArrayBuffer`. Results are `Uint8Array`s where Node returns a `Buffer` (which is a `Uint8Array` too). One difference from Node: once a buffer has been passed to one of these functions (or to `fetch`, `TextDecoder` or `crypto.getRandomValues`), it can't be transferred or resized.
+
+A cipher returns output as soon as whole 16-byte blocks are in, so an AES mode that Node doesn't have can be built from ECB a block at a time. For example, Telegram's MTProto uses IGE.
+
+A `node:` name other than `"node:crypto"` throws an error with the `code` `"ERR_UNKNOWN_BUILTIN_MODULE"`.
+
+> **Compatibility:** Requires `minimum_app_version` >= 2.1. Before that, `require("node:crypto")` looks for a resource of that name and returns `false`.
+
+---
 ### TextEncoder and TextDecoder
 
 `new TextEncoder().encode(string) → Uint8Array`
@@ -1913,7 +2110,7 @@ const bytes = new TextEncoder().encode("hi 👋");           // a Uint8Array (8 
 const emoji = new TextDecoder().decode(bytes.slice(3, 7)); // "👋"
 ```
 
-This is a minimal polyfill — `encode`/`decode` only, UTF-8 only.
+This is a minimal polyfill — `encode`/`decode` only, UTF-8 only. `decode` takes any typed array, a `DataView` or an `ArrayBuffer`.
 
 > **Compatibility:** Requires `minimum_app_version` >= 2.0.
 
@@ -1946,6 +2143,8 @@ The resource’s file name extension determines what type of data is returned:
   * **".json"** parses the contents of the file and returns the resulting `Object`. If no object can be parsed, `false` is returned.
   * Any other extension, including **".txt"** returns the contents of the file as a UTF-8 `String`.
   * If the file contains any other kind of data, such as an image, `false` is returned.
+
+A name starting with `node:` loads one of Tapestry's built-in modules instead of a resource. The only one is [`node:crypto`](#nodecrypto); any other `node:` name throws. (Requires `minimum_app_version` >= 2.1.)
 
 Files in resources folder can be symbolic links (not aliases) to other files in the folder that contains the connectors. This way the connectors "com.example.one" and "com.example.two" can share common code in a single file. When you save a connector, the symbolic links are resolved and stored individually in the resulting .tapestry file.
 
@@ -2010,6 +2209,7 @@ Each connector is defined using the following files:
   * `apps.json` (Optional)
   * `discovery.json` (Optional)
   * `actions.json` (Optional)
+  * `activities.json` (Optional)
   
 The contents of each of these files is discussed below, in the same order.
 
@@ -2038,7 +2238,7 @@ Recommended properties:
  
   * icon: `String` with a URL to an image that will be used as a default for this connector.
   * service\_name: `String` with the name of the service (e.g. "Tumblr", "YouTube", "Blog", "Podcast").
-  * default\_color: `String` with a default color name for feeds created by the connector. Valid values are "purple", "gold", "blue", "coral", "slate", "orange", "green", "teal". If no value is specified, "gray" will be used.
+  * default\_color: `String` with a default color name for feeds created by the connector. Valid values are "orange", "gold", "green", "teal", "blue", "slate", "purple", "coral", "gray". Tapestry 2.1 added "red", "cyan", "navy", "lilac", "taupe". If no value is specified, "gray" will be used.
   * item\_style: `String` with either "post" or "article" to define the content layout.
   * version: `Number` with an integer value that increments with newer versions of the connector. If no value is supplied, 1 is assumed.
   * crosstalk: `String` with "inclusive", "exclusive", or "disabled". See the explanation of these modes below.
@@ -2046,14 +2246,15 @@ Recommended properties:
   
 Optional properties:
 
-  * needs\_verification: `Boolean` with true if verification is needed (by calling `verify()`)
-  * verify\_variables: `Boolean` with true if variable changes cause verification. Use this option if changing a variable will affect  loading content (because its a part of a URL, for example).
+  * needs\_verification: `Boolean` with true if verification is needed (by calling `verify()`). Tapestry verifies a new feed before saving it, and again after its site, its API keys, or a [`verify`](#ui-configjson) input changes. Marking any input with `verify` implies this (in Tapestry 2.1 and later), so it's needed only for a connector that verifies without such inputs, such as one that checks its site. To support earlier versions, set it anyway.
+  * verify\_variables: `Boolean` with true if variable changes cause verification. Use this option if changing a variable will affect  loading content (because its a part of a URL, for example). **Deprecated in 2.1:** mark each input that `verify()` depends on with [`verify`](#ui-configjson) instead. Once any input is marked, `verify_variables` is ignored, so a connector can keep it for older versions of Tapestry. It may be removed in a future version.
   * provides\_attachments: `Boolean` with true if connector generates attachments directly, otherwise post-processing of HTML content will be used to capture images, videos, and link previews.
   * authorization\_header: `String` with a template for the authorization header. If no value is specified, "Bearer \_\_ACCESS\_TOKEN\_\_" will be used. See below for options.
   * refresh\_status\_code: `Number` with the HTTP status code that indicates authorization needs to be refreshed. Default value is 401. A value of 0 will not attempt to refresh tokens.
   * check\_interval: `Number` with number of seconds between load requests (currently unimplemented).
-  * synchronizable\_credentials: `Boolean` allows feed authentication tokens to by synced using iCloud keychain when `true` (default is `true`).
+  * synchronizable\_credentials: `Boolean` allows feed authentication tokens, and the values of `"password"` inputs (see [ui-config.json](#ui-configjson)), to be synced using iCloud keychain when `true` (default is `true`). With `false`, the user logs in and enters passwords on each device.
   * hidden\_tag\_classes: `Array` of `String`s of HTML CSS class names. HTML tags in an item's body with a matching class will be hidden when rendering the item preview for the timeline.
+  * retired: `Object` present when the connector's service no longer works with Tapestry. See [Retiring a connector](#retiring-a-connector) below.
 
 Optional OAuth properties:
 
@@ -2066,7 +2267,6 @@ Optional OAuth properties:
   * oauth\_grant\_type: `String` with grant type (currently, only "authorization\_code" is supported).
   * oauth\_http\_redirect: `Boolean`, with true, the OAuth redirect URI will be "https://iconfactory.com/tapestry-oauth", otherwise "tapestry://oauth" is used.
   * oauth\_basic\_auth: `Boolean`, with true, the client id and secret will be added to a Basic authentication header when generating or refreshing tokens.
-  * oauth\_authorize\_omit\_secret: `Boolean`, with true, the client secret will not be sent to the `oauth_authorize` endpoint. This is needed for Google's OAuth 2.0 server.
   * oauth\_extra\_parameters: `String` with extra parameters for authorization request (e.g. "&duration=permanent&foo=bar")
   * needs\_api\_keys: `Boolean`, with true, user interface will prompt for OAuth API keys and store them securely in the user's keychain. Ignored if a `register` endpoint is specified or if there is no `oauth_authorize` endpoint.
 
@@ -2100,7 +2300,23 @@ Connectors can be configured for Tapestry’s Crosstalk feature using the `cross
   * `inclusive`: Crosstalk checks items in this connector’s feeds and all items in other feeds where Crosstalk is enabled. This is the default behavior.
   * `exclusive`: Crosstalk is only checked with items from other feeds that _do not_ use this connector. If two items are similar and use the same connector, they are _not marked_ as Crosstalk. This mode is used by some connectors to prevent daily items from being labeled as Crosstalk even though they have very similar content ("FoxTrot" and "FoxTrot Classics", for example).
   * `disabled`: Opts this connector entirely out of Crosstalk. Items from feeds using this connector will never be checked or labeled as Crosstalk even if they are similar to an item in another feed.
-  
+
+#### Retiring a connector
+
+When a service stops working with Tapestry, ship a new `version` of its connector with a `retired` object instead of removing it, so feeds people already have learn why they stopped:
+
+	"retired": {
+		"reason": "Reddit no longer allows third-party apps to read its posts."
+	}
+
+  * reason: `String` (required) shown to the user with each of the connector's feeds.
+
+Tapestry 2.1 and later never run a retired connector's script. Its feeds show a problem with the `reason` until the user deletes or disables them, and their actions, replies and posts fail with the `reason`. Nothing offers the connector for new feeds: it's left out of Add Feed, discovery and first-run recommendations. Existing posts, including marked ones, stay until the user deletes the feed. Settings lists the connector under No Longer Available only while feeds use it. Deleting its feeds leaves the connector installed, out of sight; only Delete Connector removes it. A retired connector is never installed on a device that doesn't already have it.
+
+Earlier versions ignore `retired` and run the script, so a retired connector should keep a minimal `plugin.js` whose `load()` and `verify()` fail with the same reason, written for the connector's `minimum_app_version`. It can drop everything that offers or adds feeds (`discovery.json`, `suggestions.json`) and that acts on posts (`actions.json`). Keep `ui-config.json`, so an existing feed's settings still show what it followed, and `apps.json`, so its posts' links still open in the service's app.
+
+To un-retire a connector, ship a new `version` without `retired`.
+
 #### EXAMPLES
 
 The configuration for the Mastodon connector is:
@@ -2141,15 +2357,18 @@ The user interface in the Tapestry app is configured with this file. A connector
 
 And these optional properties:
 
-  * type: `String` with the type of input: "text", "switch", "choices".
+  * type: `String` with the type of input: "text", "switch", "choices", "password".
   * prompt: `String` with the name displayed in the user interface.
   * placeholder: `String` with a placeholder value for the user interface.
   * value: `String` with a default value.
   * choices: `String` with a comma separated list of values that will be displayed in a menu.
+  * verify: `Boolean`, true when `verify()`'s result depends on this input (an account name, or part of a URL). Marking an input implies `needs_verification` in [plugin-config.json](#plugin-configjson). Changing a marked input makes Tapestry verify the feed again when the user saves it, and that verification updates the feed's name and icon. A change to an unmarked input saves without verifying, so the user's own name and icon for the feed stay. Marking any input overrides the deprecated `verify_variables` in [plugin-config.json](#plugin-configjson): only the marked inputs then cause verification. Read by Tapestry 2.1 and later, whatever the connector's `minimum_app_version`; earlier versions ignore it and go by `verify_variables`.
 
 If no `prompt` is specified, the capitalized name of the variable is used. If no `type` is specified, "text" will be assumed.
 
 A variable with the type `switch` will present a switch in the configuration interface and sets a value of "on" or "off" (the default value). A `choices` type uses a popup menu with the strings in a comma separated list, with the default being the first item in the list.
+
+A `password` type is for a secret the user enters, such as an API key or a session string: a secure text field whose value Tapestry keeps in the keychain, not with the feed's other settings. It reaches `plugin.js` as a variable like any other. It has no default value (a `value` is ignored, since it would be in the connector's bundle for anyone to read). Whether it syncs to the user's other devices follows `synchronizable_credentials` in [plugin-config.json](#plugin-configjson); on a device without it, the variable is `""`, so `load()` should throw a clear error asking the user to enter it. Tapestry 2.1 added this type, and earlier versions show it as an invalid input, so a connector that uses it should set `minimum_app_version` to 2.1 or later.
 
 Multiple inputs with the same name will result in undefined behavior. It won’t act predictably in the configuration interface or `plugin.js`.
 
@@ -2452,16 +2671,18 @@ This example recognizes Mastodon-style handles like `@user@instance` or `user@in
 
 With this rule, entering `@bigzaphod@mastodon.social` in the Feed Finder rewrites it to `https://mastodon.social/@bigzaphod`, which is then processed normally by the `url` and `html` rules.
 
-This example recognizes Bluesky handles like `@user.bsky.social`:
+This example recognizes Bluesky handles like `user.bsky.social` or `@user.bsky.social`:
 
 ```json
 	"input": [
 		{
-			"match": "/^@([a-zA-Z0-9._-]+\\.[a-zA-Z]{2,})$/",
+			"match": "/^@?([a-zA-Z0-9-]+\\.bsky\\.social)$/",
 			"url": "https://bsky.app/profile/$1"
 		}
 	]
 ```
+
+Keep an input rule as narrow as what it recognizes. A rule matching any `@name.tld` would claim every domain anyone types. A handle on a custom domain is recognized by a `dns` rule instead, which checks that the domain really publishes one.
 
 #### sites
 
@@ -2597,7 +2818,11 @@ An HTML rule will fail if any of the following are true:
   * The HTML contains no `element` tags.
   * In attribute mode: the `check` attribute doesn't exist on any element, or `match` is not satisfied.
   * In content mode: no element's text content satisfies `match`.
-  * If `use` is specified and no `extract` match is found.
+  * If `use` is specified and no matching element has a value it can use: the `use` attribute present and not empty, and satisfying `extract` if there is one.
+
+When several elements satisfy `match`, they are tried in page order. With `use`, an element whose value the rule can't use is passed over for the next one. A WordPress page, for example, often links its REST API (`application/json`) ahead of its JSON Feed, and a rule whose `extract` rejects `wp-json` finds the feed.
+
+A regex `extract` passes its first capture group to the `variable`, or the whole match when it has no group. A group that takes no part in the match (an optional one) leaves nothing to use, and that element is passed over.
 
 The "href" attribute value in a `use` property will always return an absolute URL, even if there is a relative URL in the document. Variables, specifically `site`, will need a fully qualified domain name to access data since the connector has no notion of a base URL.
 
@@ -2721,6 +2946,8 @@ The `root` element must be the first element in the content. In the example abov
 
 The `with` element must occur at least once in the content. The example above checks that the RSS feed contains an iTunes image, which is required for a podcast.
 
+Unlike `html` rules, `xml` rules are alternatives: the check passes when any one of them matches. The RSS/Atom connector, for example, has one rule each for Atom (`feed` with `entry`), RSS (`rss` with `item`) and RSS 1.0 (`rdf:RDF` with `items`). A matching document's own address becomes `site`.
+
 #### json
 
 If none of the rules above apply, the content can be checked for JSON keys. There are two parameters, both of which are required. This example identifies the JSON Feed format:
@@ -2735,6 +2962,8 @@ If none of the rules above apply, the content can be checked for JSON keys. Ther
 ```
 
 The `key` must be a top-level key in the JSON content. The example ensures that the JSON dictionary has a `version` key with the correct `value`.
+
+Like `xml` rules, `json` rules are alternatives: the check passes when any one of them matches, and the document's own address becomes `site`. The JSON Feed connector has one rule for each JSON Feed version.
 
 #### dns
 
@@ -2776,7 +3005,7 @@ This example extracts a value from the TXT record content using a capture group:
 ---
 ### actions.json
 
-This file defines actions that can alter items supplied by a connector. An action is defined and referenced by `id`, however the `name` and `icon` are displayed in the Tapestry user interface. The `icon` can be any SF Symbol name or one of Tapestry's built-in symbols (listed below) and is **optional** but highly encouraged. There are a few fallback icons based on an action's `role`, but most will get a generic placeholder so setting something explicit is a good idea.
+This file defines actions that can alter items supplied by a connector. An action is defined and referenced by `id`, however the `label` and `icon` are displayed in the Tapestry user interface. The `icon` can be any SF Symbol name or one of Tapestry's built-in symbols (listed below) and is **optional** but highly encouraged. Without one, Tapestry falls back to an icon for a `destructive` action, then for its [`semantic`](#action-semantics), then for its [`role`](#action-roles). An action with none of these has nothing to draw, so it's listed in the item's overflow menu rather than shown as a button (Tapestry 2.1 and later; before, it got a generic placeholder), so setting something explicit is a good idea.
 
 As of Tapestry 1.4, actions can also have an optional `role` that further determines where the action is rendered in the UI, assumptions about the action's return values, and how it is expected to behave. (See roles listed below.)
 
@@ -2793,17 +3022,17 @@ Actions are grouped by **target** — what they operate on — see [Action Targe
 	"items": [
 		{
 			"id": "favorite",
-			"name": "Add Favorite",
+			"label": "Add Favorite",
 			"icon": "heart.fill"
 		},
 		{
 			"id": "unfavorite",
-			"name": "Remove Favorite",
+			"label": "Remove Favorite",
 			"icon": "heart"
 		},
 		{
 			"id": "thread",
-			"name": "Thread",
+			"label": "Thread",
 			"icon": "bubble",
 			"role": "context"
 		}
@@ -2811,7 +3040,7 @@ Actions are grouped by **target** — what they operate on — see [Action Targe
 }
 ```
 
-> **Compatibility:** The `items` section predates 2.0 and is unchanged. The `drafts` and `feeds` sections were added in Tapestry 2.0; older versions ignore them.
+> **Compatibility:** The `items` section predates 2.0 and is unchanged. The `drafts` and `feeds` sections were added in Tapestry 2.0; older versions ignore them. `label` was added in Tapestry 2.1; earlier versions read the same text from `name`, which 2.1 still accepts. A connector that uses `label` should set its `minimum_app_version` to 2.1 or later.
 
 When returning an `Item` from `load()`, use `item.actions.add()` to add the actions that apply to it. Any extra data the actions need can be stored in `item.metadata`.
 
@@ -2832,7 +3061,7 @@ For example, an action that marks an item as a favorite might need an identifier
 
 When an item has one or more actions, a menu or one or more action buttons will be displayed in the app. When a user selects one, the `performAction` function is called with the action `id` and the `item`.
 
-It is the connector’s responsibility to manage the list of actions as the state of the item changes. For example, if an action to "favorite" is performed, it would be removed from the item and replaced with an "unfavorite" action with a different icon and/or name so the user can tell that the state has changed. Use `item.actions.delete()` and `item.actions.add()` within your `performAction` implementation to do this.
+It is the connector’s responsibility to manage the list of actions as the state of the item changes. For example, if an action to "favorite" is performed, it would be removed from the item and replaced with an "unfavorite" action with a different icon and/or label so the user can tell that the state has changed. Use `item.actions.delete()` and `item.actions.add()` within your `performAction` implementation to do this.
 
 The modified item is returned to Tapestry by returning it from `performAction`. If the action cannot be performed, throw an `Error` and it will be displayed to the user.
 
@@ -2890,7 +3119,7 @@ A compose action returns a [`Draft`](#draft) from `performAction()` instead of i
 
 **`"refresh"`**
 
-A refresh action reloads a single item in place: re-fetch it and return the same (updated) [`Item`](#item) from `performAction()` — to refresh things like poll results (or, in future, per-item stats). It's an *immediate* action — no UI is shown for its result, it just replaces the item — but the `refresh` role marks it so Tapestry gives it a default icon (a reload symbol) and default placement (the overflow menu), and can surface it contextually where it's useful (for example, a reload control on an open poll's results). Because it's a plain re-fetch it usually needs no authentication, so it's a good fit even for read-only connector variants. (Added in Tapestry 2.0.)
+A refresh action reloads a single item in place: re-fetch it and return the same (updated) [`Item`](#item) from `performAction()` — to refresh things like poll results (or, in future, per-item stats). It's an *immediate* action — no UI is shown for its result, it just replaces the item — but the `refresh` role marks it so Tapestry gives it a default icon (a reload symbol) and default placement (the overflow menu), and can surface it contextually where it's useful (for example, a reload control on an open poll's results). Because it's a plain re-fetch it usually needs no authentication, so it's a good fit even for read-only connector variants. It's also how the item's Details view reloads it. (Added in Tapestry 2.0.)
 
 #### Action Targets
 
@@ -2899,6 +3128,7 @@ An action's **target** — what it operates on, and the object Tapestry passes t
   * **`items`** — the action operates on a timeline item, which is passed to `performAction`. This is the common case (favorite, boost, reply, thread, …).
   * **`drafts`** — the action operates on a [`Draft`](#draft); `performAction` receives the `Draft`. These are the composer's *submit* actions — they appear as buttons **in the composer** (added with `draft.actions.add(id)`), not on a timeline item.
   * **`feeds`** — the action operates on the feed/account itself, with no subject — e.g. a "new post" action that starts a fresh compose.
+  * **`activities`** — the action answers an [activity](#activity) — accepting a follow request, say — which is passed to `performAction` with its `type`, `uri`, `date`, `actions`, `metadata`, `author`, and `shortcodes`. Add one to an activity with `activity.actions.add(id)`. An action is the same concept whatever it acts on, so these follow the same [presentation](#action-presentation) rules and [roles](#action-roles) as item actions: primary ones are buttons on the activity's row, the rest are in its "…" menu, a `compose` action opens the composer, and a `context` action opens a screen of the items it returns. Requires `minimum_app_version` >= 2.1.
 
 A composer is usually made of **two** actions that work together — one that *opens* it and one that *submits* it — and they have different targets, which can be confusing at first:
 
@@ -2910,7 +3140,7 @@ A composer is usually made of **two** actions that work together — one that *o
     "items": [
         {
             "id": "reply",
-            "name": "Reply",
+            "label": "Reply",
             "icon": "arrow.turn.up.left",
             "role": "compose"
         }
@@ -2918,7 +3148,7 @@ A composer is usually made of **two** actions that work together — one that *o
     "drafts": [
         {
             "id": "send",
-            "name": "Post",
+            "label": "Post",
             "icon": "paperplane"
         }
     ]
@@ -2945,7 +3175,7 @@ When `true`, the action is styled to read as destructive and asks the user to co
 
 #### Action Semantics
 
-An optional `semantic` names the *gesture* an `items` action performs, in Tapestry's cross-service vocabulary — Mastodon's "Boost" and Bluesky's "Repost" both declare `"semantic": "boost"`. It's independent of `role` (what performing returns) and `priority` (where the button goes): `semantic` says what the action *means*, and Tapestry uses that to give the same gesture the same treatment on every service. Declaring one earns the action:
+An optional `semantic` names the *gesture* an `items` or `activities` action performs, in Tapestry's cross-service [vocabulary](#semantics) — Mastodon's "Boost" and Bluesky's "Repost" both declare `"semantic": "boost"`. It's independent of `role` (what performing returns) and `priority` (where the button goes): `semantic` says what the action *means*, and Tapestry uses that to give the same gesture the same treatment on every service. Declaring one earns the action:
 
   * a **standard keyboard shortcut** (registered in the Mac menu bar's Item menu, and on iPad hardware keyboards),
   * a **consistent position** among the item's buttons — semantic actions render first, in the order below, regardless of manifest order,
@@ -2958,12 +3188,13 @@ An optional `semantic` names the *gesture* an `items` action performs, in Tapest
 | `quote` | share with your commentary | quote | ⇧⌘B |
 | `favorite` | appreciate | favorite, like | ⌥⌘F |
 | `keep` | save on the service | bookmark, save | ⌥⌘K |
+| `mention` | address the author in a new post | mention | ⌘R, in reply's position |
 
 ```json
-{ "id": "repost", "name": "Repost", "icon": "tapestry.boost", "group": "repost", "semantic": "boost" }
+{ "id": "repost", "label": "Repost", "icon": "tapestry.boost", "group": "repost", "semantic": "boost" }
 ```
 
-Rules: a toggle pair shares one semantic (`boost` and `unboost` both declare `"boost"` — the shortcut operates on whichever is present); if two actions on one item declare the same semantic, the first in manifest order gets it; a `destructive` action never gets a shortcut; an unrecognized value is ignored (which also makes the vocabulary forward-extensible — a direct-message gesture, `message`, is anticipated). Actions without a semantic behave exactly as before — they just don't get shortcuts. (Added in Tapestry 2.0.)
+Rules: a toggle pair shares one semantic (`boost` and `unboost` both declare `"boost"` — the shortcut operates on whichever is present); if two actions on one item declare the same semantic, the first in manifest order gets it; a `mention` action takes reply's shortcut and position only on an item with no `reply` action; a `destructive` action never gets a shortcut; a semantic that isn't an action gesture (`follow` and `message`, for now) or an unrecognized value is ignored. Actions without a semantic behave exactly as before — they just don't get shortcuts. (Added in Tapestry 2.0; `mention` in 2.1.)
 
 #### Built-in Symbols
 
@@ -2999,6 +3230,47 @@ tapestry.timeline.mini
 tapestry.tumblr
 tapestry.view.details
 tapestry.youtube
+
+---
+### activities.json
+
+Declares the connector's [activity](#activity) types. Each [`Activity`](#activity-1) names one by its `id`.
+
+```json
+{
+	"activities": [
+		{ "id": "mention", "label": "Mention", "icon": "at", "semantic": "mention", "phrase": "mentioned you" },
+		{ "id": "reply", "label": "Reply", "icon": "arrow.turn.up.left", "semantic": "reply", "phrase": "replied" },
+		{ "id": "like", "label": "Like", "icon": "tapestry.star.fill", "semantic": "favorite", "phrase": "liked" },
+		{ "id": "follow", "label": "Follow", "icon": "person.fill", "semantic": "follow", "phrase": "followed you" },
+		{ "id": "poll", "label": "Poll Ended", "icon": "chart.bar.fill" }
+	]
+}
+```
+
+**`id`** (required)
+
+The type's identifier, which activities refer to. Non-empty, with no commas.
+
+**`label`** (required)
+
+A singular noun naming the type ("Reply", "Poll Ended"). Shown when the type has no `phrase` ("Bob · Poll Ended"), as the title of the list of who's in a grouped row, and wherever types are listed.
+
+**`icon`**
+
+An SF Symbol or one of the [built-in symbols](#built-in-symbols). It's drawn small inside a filled circle, where a solid shape reads better than an outline, so prefer a symbol's `.fill` version when it has one (`tapestry.star.fill`, `person.fill`). Use the outline when the `.fill` version is a different glyph rather than the same shape solid: `tapestry.boost.fill` is the "boosted" state of a button, so a boost type uses `tapestry.boost`.
+
+**`semantic`**
+
+What someone did to the user, in the shared [semantics](#semantics) vocabulary. Tapestry decides from it how prominently to show the type. Omitted, unrecognized, or meaningless for activity (`keep`) means none.
+
+**`phrase`**
+
+A short past-tense predicate in the service's own words. Tapestry puts the name(s) first and, when the post it's about is shown below, a colon after: "Bob followed you", "Bob and 40 others liked:". Leave out the post itself ("liked", not "liked your post"). Without a phrase, the name(s) and the label are shown.
+
+When the name(s) read better elsewhere, put `__NAME__` where they go: `"A poll by __NAME__ ended"` shows "A poll by Bob ended:", or "A poll by Bob and 2 others ended:". Only the first `__NAME__` is replaced.
+
+> **Compatibility:** Requires `minimum_app_version` >= 2.1.
 
 ---
 ## HTML Content

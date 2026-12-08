@@ -1,5 +1,2 @@
 
-This connector lets you view the posts of a single user on Reddit.
-
-The name of the `User` is the only setting needed for this connector.
-
+Reddit no longer allows access for third-party apps like Tapestry, so this connector is retired. Feeds that used it can be deleted or disabled in Settings.

@@ -16,6 +16,6 @@
     "synchronizable_credentials": false,
     "fail_status_code": 401,
     "provides_attachments": true,
-    "minimum_app_version": "2.0",
-    "version": 20
+    "minimum_app_version": "2.1",
+    "version": 24
 }

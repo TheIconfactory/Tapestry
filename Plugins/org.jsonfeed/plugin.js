@@ -2,11 +2,13 @@
 // org.jsonfeed
 
 async function verify() {
-    let text = await sendRequest(site);
+    let text = await fetch(site).text();
     const jsonObject = JSON.parse(text);
     
-    const displayName = jsonObject["title"];
     const baseUrl = jsonObject["home_page_url"];
+    // Fall back to the host when the title is missing or blank: an empty name makes the app use the
+    // connector's name instead, which tells the user nothing about what they subscribed to.
+    const displayName = jsonObject["title"]?.trim() || baseUrl?.split("/")[2] || site.split("/")[2] || null;
     
     var icon = null;
     if (jsonObject["icon"] != null) {
@@ -16,7 +18,7 @@ async function verify() {
             icon: icon,
             baseUrl: baseUrl
         };
-        processVerification(verification);
+        return verification;
     }
     else {
         let icon = await lookupIcon(baseUrl);
@@ -25,17 +27,16 @@ async function verify() {
             icon: icon,
             baseUrl: baseUrl
         };
-        processVerification(verification);
+        return verification;
     }
 }
 
 async function load() {
-    const response = await sendConditionalRequest(site);
+    const response = await fetch.conditional(site).text();
 
     if (!response) {
         // null response means 304 Not Modified
-        processResults([]);
-        return;
+        return [];
     }
     
     const jsonObject = JSON.parse(response);
@@ -50,7 +51,6 @@ async function load() {
             const urlClean = url.split("?").splice(0,1).join();
             const urlParameters = url.split("?").splice(1).join("?");
             if (urlParameters.includes("utm_id") || urlParameters.includes("utm_source") || urlParameters.includes("utm_medium") || urlParameters.includes("utm_campaign")) {
-                console.log(`removed parameters: ${urlParameters}`);
                 url = urlClean;
             }
         }
@@ -109,5 +109,5 @@ async function load() {
         results.push(resultItem);
     }
 
-    processResults(results);
+    return results;
 }

@@ -80,13 +80,32 @@ function parentPostForItem(item, includeActions, results) {
         return;
     }
 
-    const post = postForItem(item, includeActions);
+    const post = postForItem(item, includeActions, null, true, true);
     if (post != null) {
         results.push(post);
     }
 }
 
-function postForItem(item, includeActions = false, dateOverride = null, allowRepliesFromOthers = true) {
+// Whether the feed's switches let a post into a timeline. They only choose what a timeline shows: a post that arrives
+// any other way (an activity's subject, a thread, an action's result) is built whatever they say.
+function passesTimelineSwitches(item) {
+    const isRepost = item.reason != null && item.reason.$type == "app.bsky.feed.defs#reasonRepost";
+    const isReply = item.reply?.parent != null && item.post.author.handle != item.reply.parent?.author?.handle;
+    if (isRepost && includeReposts != "on") {
+        return false;
+    }
+    if (isReply && !isRepost && includeReplies != "on") { // show replies only if they are not reposted
+        return false;
+    }
+    if (item.post.embed?.$type?.startsWith("app.bsky.embed.record") && includeQuotes != "on") {
+        return false;
+    }
+    return true;
+}
+
+// `inThread` for a post shown in its conversation (the thread action), where its place in the thread says whether it
+// replies to you: the REPLY, QUOTE and MENTION labels are left off.
+function postForItem(item, includeActions = false, dateOverride = null, allowRepliesFromOthers = true, inThread = false) {
     // Bluesky places a post at the EARLIER of when the server indexed it and the `createdAt` its author claims —
     // its own `sortAt` rule, reproduced here rather than taking `indexedAt` alone. Editing a post re-creates the
     // record (see `saveEdit`), so `indexedAt` would drag an edited post to the top of the timeline while the
@@ -176,7 +195,12 @@ function postForItem(item, includeActions = false, dateOverride = null, allowRep
     
     let annotations = [];
 
-    if (item.reply != null) {
+    // A reply to you says REPLY instead of "In reply to" your own name.
+    const conversation = inThread ? null : conversationLabel(item.post);
+    if (conversation != null) {
+        annotations.push(conversation);
+    }
+    if (item.reply != null && conversation?.text != "REPLY") {
         const replyAnnotation = annotationForReply(item);
         if (replyAnnotation != null) {
             annotations.push(replyAnnotation);
@@ -184,7 +208,6 @@ function postForItem(item, includeActions = false, dateOverride = null, allowRep
     }
 
     // A reply for filtering purposes has a parent by a DIFFERENT author — a self-thread continuation doesn't count.
-    const isReply = item.reply?.parent != null && item.post.author.handle != item.reply.parent?.author?.handle;
     const isRepost = item.reason != null && item.reason.$type == "app.bsky.feed.defs#reasonRepost";
 
     if (isRepost) {
@@ -201,50 +224,29 @@ function postForItem(item, includeActions = false, dateOverride = null, allowRep
         }
     }
 
-    let showItem = true;
-    if (includeReposts != "on") {
-        if (isRepost) {
-            showItem = false;
-        }
+    let attachments = attachmentsForEmbed(item.post.embed);
+            
+    const itemIdentifier = item.post.uri.split("/").pop();
+    const postUri = uriPrefix + "/profile/" + author.handle + "/post/" + itemIdentifier;
+    
+    const post = Item.createWithUriDate(postUri, date);
+    post.body = content;
+    post.author = identity;
+    post.metadata = metadata;
+    for (const action of actions) {
+        post.actions.add(action);
     }
-    if (includeReplies != "on") {
-        if (isReply && !isRepost) { // show replies only if they are not reposted
-            showItem = false;
-        }
+    if (attachments != null) {
+        post.attachments = attachments
     }
-    if (includeQuotes != "on") {
-        if (item.post.embed?.$type?.startsWith("app.bsky.embed.record")) {
-            showItem = false;
-        }
+    if (annotations.length > 0) {
+        post.annotations = annotations;
     }
-
-    if (showItem) {
-        let attachments = attachmentsForEmbed(item.post.embed);
-                
-        const itemIdentifier = item.post.uri.split("/").pop();
-        const postUri = uriPrefix + "/profile/" + author.handle + "/post/" + itemIdentifier;
-        
-        const post = Item.createWithUriDate(postUri, date);
-        post.body = content;
-        post.author = identity;
-        post.metadata = metadata;
-        for (const action of actions) {
-            post.actions.add(action);
-        }
-        if (attachments != null) {
-            post.attachments = attachments
-        }
-        if (annotations.length > 0) {
-            post.annotations = annotations;
-        }
-        if (contentWarning != null) {
-            post.contentWarning = contentWarning;
-        }
-        
-        return post;
+    if (contentWarning != null) {
+        post.contentWarning = contentWarning;
     }
     
-    return null;
+    return post;
 }
 
 function postForEmbeddedRecord(record) {
@@ -365,14 +367,36 @@ function annotationForRepost(reason) {
     return annotation;
 }
 
+// What a post by someone else is to you, marked to stand out: a reply to your post, a quote of it, or a mention of you,
+// in that order when it's more than one. Your own posts never get one, a reply to yourself included. Read from the post
+// itself, so a timeline, a notification and a thread label it the same way. Only the connector with an account of its
+// own stores "didSelf", so the others never label.
+function conversationLabel(post) {
+    const didSelf = getItem("didSelf");
+    if (didSelf == null || post.author?.did == didSelf) {
+        return null;
+    }
+    // A post's at-uri names its author: at://<did>/app.bsky.feed.post/<rkey>.
+    const parentDid = post.record?.reply?.parent?.uri?.split("/")[2];
+    // A quote's view is `record` (a viewRecord) or, beside media, `record.record`.
+    const quoted = post.embed?.$type?.startsWith("app.bsky.embed.recordWithMedia") ? post.embed.record?.record : post.embed?.$type?.startsWith("app.bsky.embed.record") ? post.embed.record : null;
+    const mentionsSelf = (post.record?.facets ?? []).some((facet) => (facet.features ?? []).some((feature) => feature.$type == "app.bsky.richtext.facet#mention" && feature.did == didSelf));
+    const text = parentDid == didSelf ? "REPLY" : quoted?.author?.did == didSelf ? "QUOTE" : mentionsSelf ? "MENTION" : null;
+    if (text == null) {
+        return null;
+    }
+    const label = Annotation.createWithText(text);
+    label.prominent = true;
+    return label;
+}
+
 function annotationForReply(item) {
     let annotation = null;
 
     if (item.reply != null && item.reply.parent != null) {
+        // The author continuing their own thread. Informational, so no link: the Thread button opens it.
         if (item.post.author.handle == item.reply.parent.author?.handle) {
-            const text = "Replying to self";
-            annotation = Annotation.createWithText(text);
-            annotation.uri = uriForAccount(item.post.author);
+            annotation = Annotation.createWithText("Thread");
         }
         else {
             let name = nameForAccount(item.reply.parent.author);
@@ -661,12 +685,8 @@ function contentForRecord(record) {
                         content = prefix + link + suffix;
                     }
                     else if (feature.$type == "app.bsky.richtext.facet#tag") {
-                        //console.log(`tag feature = ${JSON.stringify(feature)}`);
                         const link = `<a href="${uriPrefix}/hashtag/${feature.tag}">${text}</a>`;
                         content = prefix + link + suffix;
-                    }
-                    else {
-                        console.log(`skipped feature.$type = ${feature.$type}`);
                     }
                 }
             }
@@ -1233,12 +1253,23 @@ function suggestHashtags(query) {
 }
 
 async function performAction(actionId, target, actionValue) {
+    // Own-post actions on the item this returns depend on the account's identity. Best effort: the action itself doesn't
+    // need it, so failing to fetch it mustn't fail the action.
+    if (typeof ensureAccountIdentity == "function") {
+        try {
+            await ensureAccountIdentity();
+        } catch (error) {
+            console.log(`ensureAccountIdentity failed (non-fatal): ${error}`);
+        }
+    }
+
     // Post uri/cid/rkey live in item.metadata; older items stored them as a JSON string under the action value — fall
-    // back for those. `target` is null for a feed-targeted action (newPost), so `?.`.
+    // back for those. The host always passes `metadata` (an empty `{}` on an older item), so test for the uri rather
+    // than the bag. `target` is null for a feed-targeted action (newPost), so `?.`.
     let metadata = target?.metadata;
-    if (metadata == null) {
+    if (metadata?.uri == null) {
         const legacy = actionValue;
-        if (legacy != null) {
+        if (legacy) {
             const values = JSON.parse(legacy);
             metadata = { uri: values.uri, cid: values.cid };
             // The old unlike/unrepost actions carried the record's rkey directly.
@@ -1361,14 +1392,14 @@ async function performAction(actionId, target, actionValue) {
         // Rebuild the target from the thread response instead of reusing the item that launched the action: only the
         // thread's own postView carries `viewer`, so this is where a post that arrived without one — a quote embed,
         // say — picks up its real like/repost state and stops being the one actionless post in its own thread. Fall
-        // back to the original when the node is blocked or filtered out by the user's settings.
-        const rebuiltTarget = firstItem.post != null ? postForItem(firstItem, true) : null;
+        // back to the original when the node is blocked.
+        const rebuiltTarget = firstItem.post != null ? postForItem(firstItem, true, null, true, true) : null;
         results.push(rebuiltTarget ?? target);
 
         for (const reply of firstItem.replies ?? []) {
             // Same union as `parent`: a deleted or blocked reply has no `post`.
             if (reply.post != null) {
-                results.push(postForItem(reply, true));
+                results.push(postForItem(reply, true, null, true, true));
             }
         }
         return results;

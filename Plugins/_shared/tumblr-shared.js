@@ -3,11 +3,12 @@
 
 async function performAction(actionId, item, actionValue) {
     // Post fields live in item.metadata; older items stored them as a JSON string under the action value — fall
-    // back for those.
+    // back for those. The host always passes `metadata` (an empty `{}` on an older item), so test for the id rather
+    // than the bag.
     let metadata = item.metadata;
-    if (metadata == null) {
+    if (metadata?.id == null) {
         const legacy = actionValue;
-        if (legacy != null) { metadata = JSON.parse(legacy); }
+        if (legacy) { metadata = JSON.parse(legacy); }
     }
 
     let blogName = getItem("blogName");
@@ -51,81 +52,19 @@ async function performAction(actionId, item, actionValue) {
         // the unreblog action is ignored (the post needs to be removed on the Tumblr site)
         return;
     }
-    else if (actionId == "notes" || actionId == "trail") {
-        const postUrl = `${site}/v2/blog/${metadata.blog_name}/posts/${metadata.id}`;
-        const notesUrl = `${site}/v2/blog/${metadata.blog_name}/notes?id=${metadata.id}&mode=all`;
-        const originalPostUrl = `${site}/v2/blog/${metadata.original_blog_name}/posts/${metadata.original_id}`;
-
+    else if (actionId == "replies" || actionId == "repliesSeen") {
+        // Replies are comments on the post itself: they never enter a reblog trail, so the notes are the only place to
+        // read them. The post already shows its whole trail, so the thread is the post and then its replies.
+        // `conversation` mode leaves likes and plain reblogs out; it also returns reblogs with comments, skipped here.
+        const notesUrl = `${site}/v2/blog/${metadata.blog_name}/notes?id=${metadata.id}&mode=conversation`;
         const extraHeaders = { "content-type": "application/json; charset=utf8", "accept": "application/json" };
-
-        // try to get the original post to replace the reblogged post
-        let originalPost = null;
-        try {
-            const originalPostJson = await fetch(originalPostUrl, { headers: extraHeaders }).json();
-            const originalPostItem = originalPostJson.response;
-            originalPost = postForItem(originalPostItem);
-        }
-        catch (error) {
-            console.log(`notes: original error = ${error}`);
-        }
-
-        let trailPosts = [];
-        try {
-            const postJson = await fetch(postUrl, { headers: extraHeaders }).json();
-            const postItem = postJson.response;
-            if (originalPost == null) {
-                originalPost = postForItem(postItem);
-            }
-            if (postItem.trail != null && postItem.trail.length > 1) {
-                let trails = postItem.trail.slice(1);
-                for (const trail of trails) {
-                    const post = await postForTrail(trail, originalPost.date);
-                    if (post != null) {
-                        trailPosts.push(post);
-                    }
-                }
-            }
-        }
-        catch (error) {
-            console.log(`notes: post error = ${error}`);
-        }
-
-        let notePosts = [];
-        try {
-            const notesJson = await fetch(notesUrl, { headers: extraHeaders }).json();
-            const notes = notesJson?.response.notes;
-            for (const note of notes) {
-                const post = postForNote(note);
-                if (post != null) {
-                    notePosts.push(post);
-                }
-            }
-        }
-        catch (error) {
-            console.log(`notes: notes error = ${error}`);
-        }
-
-        let results = [];
-
-        if (originalPost != null) {
-            results.push(originalPost);
-        }
-        else {
-            results.push(item);
-        }
-        results.push(...trailPosts);
-        results.push(...notePosts);
-
-        return results;
+        const notesJson = await fetch(notesUrl, { headers: extraHeaders }).json();
+        const replies = (notesJson.response?.notes ?? []).filter((note) => note.type == "reply").map(postForReply);
+        return [item, ...replies.reverse()]; // notes arrive newest first; a thread reads oldest first
     }
     else {
         throw new Error(`actionId "${actionId}" not implemented`);
     }
-}
-
-function test(item)
-{
-    console.log(`item = ${item}`);
 }
 
 async function sendAction(url, parameters) {
@@ -156,139 +95,23 @@ function getBlogName(user) {
     return blog.name;
 }
 
-function postForNote(note) {
+function postForReply(note) {
     let identity = Identity.createWithName(note.blog_name);
     identity.uri = note.blog_url;
     if (note.avatar_url != null) {
-        if (note.avatar_url["64"] != null) {
-            identity.avatar = note.avatar_url["64"];
-        }
-        else if (note.avatar_url["128"] != null) {
-            identity.avatar = note.avatar_url["128"];
-        }
+        identity.avatar = note.avatar_url["64"] ?? note.avatar_url["128"];
     }
-	
-    let text = null;
-    switch (note.type) {
-        case "like":
-            if (includeAllNotes == "on") {
-                text = "Liked post";
-            }
-            break;
-        case "reblog":
-            if (includeAllNotes == "on") {
-                text = `Reblogged from <em>${note.reblog_parent_blog_name}</em>`;
-            }
-            break;
-        case "reply":
-            if (note.reply_text != null) {
-                text = note.reply_text;
-                let textFormats = note.formatting;
-                if (textFormats != null && textFormats.length > 0) {
-                    let formattedText = formatText(text, textFormats);
-                    //console.log(`    formattedText = ${formattedText}`);
-                    text = formattedText;
-                }
-            }
-            else {
-                text = "Replied";
-            }
-            break;
-        case "posted":
-            if (includeAllNotes == "on") {
-                text = "Posted";
-            }
-            break;
-        default:
-            if (includeAllNotes == "on") {
-                text = `Unknown type: ${note.type}`;
-            }
-            break;
+
+    let text = note.reply_text ?? "";
+    if (note.formatting != null && note.formatting.length > 0) {
+        text = formatText(text, note.formatting);
     }
-	
-    if (text != null) {
-        const uniqueBlogUrl = `${note.blog_url}?${note.timestamp}`;
-        const date = new Date(note.timestamp * 1000); // timestamp is seconds since the epoch, convert to milliseconds
 
-        const annotation = Annotation.createWithText("NOTE");
-
-        const post = Item.createWithUriDate(uniqueBlogUrl, date);
-        post.body = text;
-        if (identity != null) {
-            post.author = identity;
-        }
-        post.annotations = [annotation];
-		
-        return post;
-    }
-	
-    return null;
-}
-
-async function postForTrail(trail, fallbackDate) {
-    if (trail.blog != null) {
-        // try to get the post for the trail item and record its date	
-        let trailDate = null;
-        try {
-            const postUrl = `${site}/v2/blog/${trail.blog.name}/posts/${trail.post.id}`;
-            const extraHeaders = { "content-type": "application/json; charset=utf8", "accept": "application/json" };
-            const json = await fetch(postUrl, { headers: extraHeaders }).json();
-            if (json.response.timestamp != null) {
-                trailDate = new Date(json.response.timestamp * 1000);
-            }
-        }
-        catch (error) {
-            console.log(`postForTrail: error = ${error}`);
-        }
-
-        const blog = trail.blog;
-        let identity = Identity.createWithName(blog.name);
-        identity.uri = blog.url;
-        identity.username = blog.title;
-        if (blog.avatar != null && blog.avatar.length > 0) {
-            identity.avatar = blog.avatar[0].url;
-        }
-        else {
-            identity.avatar = "https://api.tumblr.com/v2/blog/" + blog.name + "/avatar/96";
-        }
-
-		
-        let contentResults = processContentBlocks(trail.content, trail.layout);
-        let body = contentResults[0];
-        let attachments = contentResults[1];
-	
-        const trailUrl = `${trail.blog.url}/post/${trail.post.id}`;
-
-        const post = Item.createWithUriDate(trailUrl, trailDate ?? fallbackDate);
-        post.body = body;
-        post.author = identity;
-        if (attachments.length != 0) {
-            post.attachments = attachments;
-        }
-		
-        return post;
-    }
-    else if (trail.broken_blog_name != null) {
-        let identity = Identity.createWithName(trail.broken_blog_name);
-        identity.avatar = "https://api.tumblr.com/v2/blog/" + trail.broken_blog_name + "/avatar/96";
-		
-        let contentResults = processContentBlocks(trail.content, trail.layout);
-        let body = contentResults[0];
-        let attachments = contentResults[1];
-	
-        const trailUrl = `https://www.tumblr.com/blog/${trail.broken_blog_name}`;
-
-        const post = Item.createWithUriDate(trailUrl, fallbackDate);
-        post.body = body;
-        post.author = identity;
-        if (attachments.length != 0) {
-            post.attachments = attachments;
-        }
-		
-        return post;
-    }
-		
-    return null;
+    const date = new Date(note.timestamp * 1000); // timestamp is seconds since the epoch, convert to milliseconds
+    const post = Item.createWithUriDate(`${note.blog_url}?${note.timestamp}`, date);
+    post.body = `<p>${text}</p>`;
+    post.author = identity;
+    return post;
 }
 
 async function postForElement(element) {
@@ -456,11 +279,34 @@ function postForItem(item) {
     let contentResults = processContentBlocks(contentBlocks, contentLayouts);
     let body = contentResults[0];
     let attachments = contentResults[1];
-	
+
+    // A reblog reads the way Tumblr shows it: the original post, then each later trail entry (oldest first; only
+    // rebloggers who added something have one), then what this reblogger added. Each addition is headed by its blog.
+    if (contentItem !== item) {
+        const additions = item.trail.slice(1).map((entry) => ({ name: entry.blog?.name ?? entry.broken_blog_name, content: entry.content, layout: entry.layout }));
+        const reblogger = item.author_blog ?? item.blog; // a community reblog's blog is the community; author_blog is the person
+        additions.push({ name: reblogger.name, content: item.content, layout: item.layout });
+        for (const addition of additions) {
+            if (addition.content == null || addition.content.length == 0) {
+                continue;
+            }
+            const [additionBody, additionAttachments] = processContentBlocks(addition.content, addition.layout ?? []);
+            // Plain bold, not a link: a link is drawn like a mention and stops reading as a heading. It leads the first
+            // paragraph, taking any images that open the addition in with it: the timeline drops them from the text,
+            // leaving "name: caption", and the detail view draws each <img> as a block between the two. Before
+            // anything else (an ask) it stands on its own.
+            const heading = `<strong>${escapeHTML(addition.name ?? "")}:</strong>`;
+            const opening = additionBody.match(/^((?:<img[^>]*>)*)<p>/);
+            body += opening != null ? `<p>${heading} ${opening[1]}` + additionBody.slice(opening[0].length) : `<p>${heading}</p>` + additionBody;
+            attachments.push(...additionAttachments);
+        }
+    }
+
+    // Trail entries carry no tags: a post's tags are its own blog's, so a reblog's are the reblogger's.
     if (includeTags == "on") {
-        if (contentItem.tags != null && contentItem.tags.length > 0) {
+        if (item.tags != null && item.tags.length > 0) {
             body += "<p>";
-            for (const tag of contentItem.tags) {
+            for (const tag of item.tags) {
                 body += `<a href="https://www.tumblr.com/tagged/${encodeURIComponent(tag)}">#${tag}</a> `;
             }
             body += "</p>";
@@ -493,13 +339,10 @@ function postForItem(item) {
         }
         post.actions.add(isLiked ? "unlike" : "like");
     }
-    // item.note_count is available, but doesn't reflect what the API will return
-    if (isReblog && item.trail != null && item.trail.length > 1) {
-        post.actions.add("trail");
-    }
-    else {
-        post.actions.add("notes");
-    }
+    // The dashboard's `notes` are the latest 50 or so, so a reply among them is certain, but none there can still mean
+    // older replies: the plain icon says "none seen", not "none".
+    const hasReplies = (item.notes ?? []).some((note) => note.type == "reply");
+    post.actions.add(hasReplies ? "repliesSeen" : "replies");
 
     return post;
 }
@@ -522,14 +365,12 @@ function processContentBlocks(contentBlocks, contentLayouts) {
 
     let blockIndex = 0;
     for (const contentBlock of contentBlocks) {
-        //console.log(`  [${blockIndex}] contentBlock.type = ${contentBlock.type}`);
         switch (contentBlock.type) {
         case "text":
             let text = contentBlock.text;
             let textFormats = contentBlock.formatting;
             if (textFormats != null && textFormats.length > 0) {
                 let formattedText = formatText(text, textFormats);
-                //console.log(`    formattedText = ${formattedText}`);
                 text = formattedText;
             }
 			
@@ -561,6 +402,12 @@ function processContentBlocks(contentBlocks, contentLayouts) {
                     attachment.thumbnail = thumbnailUrl;
                 }
                 attachments.push(attachment);
+
+                // Also inline, where Tumblr places it: the timeline drops <img> from the text and shows the attachment,
+                // and the detail view shows the <img> in place and skips the attachment whose URL matches it.
+                const size = mediaProperties.width != null && mediaProperties.height != null ? ` width="${mediaProperties.width}" height="${mediaProperties.height}"` : "";
+                const alt = contentBlock.alt_text != null ? ` alt="${escapeHTML(contentBlock.alt_text)}"` : "";
+                body += `<img src="${escapeHTML(mediaProperties.url)}"${size}${alt}>`;
             }
             break;
         case "link":
@@ -656,6 +503,10 @@ function processContentBlocks(contentBlocks, contentLayouts) {
     return [body, attachments];
 }
 
+function escapeHTML(text) {
+    return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 function formatText(text, textFormats) {
     let index = -1;
     let codeUnits = Array.from(text);
@@ -667,7 +518,6 @@ function formatText(text, textFormats) {
     let result = breakText(range);
     applyItems(result.items, 0, codePoints);
     let formattedText = String.fromCodePoint(...codePoints)
-    //console.log(`test: formattedText = ${formattedText}`);
     return formattedText;
 	
     function breakText(range) {
@@ -709,7 +559,6 @@ function formatText(text, textFormats) {
 
                 let replacement = [...capturePrefix, ...original, ...captureSuffix];
 
-                //console.log(`capture ${captureIndex} = ${String.fromCodePoint(...replacement)}`);
                 item = { start: captureRange[0], length: captureRange[1] - captureRange[0], replacement: replacement};
                 items.push(item);
 
@@ -721,7 +570,6 @@ function formatText(text, textFormats) {
                     let suffix = formatSuffix(remainderIndex);
                     let slice = codePoints.slice(remainderRange[0], remainderRange[1]);
                     let replacement = [...prefix, ...slice, ...suffix];
-                    //console.log(`capture remainder ${index} = ${String.fromCodePoint(...replacement)} (${type}) range = ${remainderRange}`);
                     item = { start: remainderRange[0], length: remainderRange[1] - remainderRange[0], replacement: replacement};
                     items.push(item);
                 }
@@ -745,7 +593,6 @@ function formatText(text, textFormats) {
 	
     function formatRange(index) {
         if (index < textFormats.length) {
-            //console.log(`formatRange index = ${index}`);
             return [textFormats[index].start, textFormats[index].end];
         }
         return null;
