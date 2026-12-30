@@ -44,13 +44,49 @@ async function load() {
     return results;
 }
 
+function replyError(message) {
+    const error = new Error(message);
+    error.userMessage = message;
+    return error;
+}
+
 async function performAction(actionId, item, actionValue) {
+    if (actionId == "send") {
+        const draft = item;
+        const content = draft.body ?? "";
+        if (!draft.metadata?.replyTo) {
+            throw replyError("The original post is missing.");
+        }
+        if (!content.trim() || content.trim() == draft.metadata.username) {
+            throw replyError("Please enter a reply.");
+        }
+
+        // Micro.blog also reports validation errors in successful HTTP responses.
+        const result = await fetch.post(`${site}/posts/reply`, {
+            form: { id: draft.metadata.replyTo, content: content }
+        }).json();
+        if (result.error) {
+            throw replyError(result.error);
+        }
+        return;
+    }
+
     // 2.0 stores the post id in item.metadata; older items stored it as the
     // action's value. Fall back for those. Removable a few months after 2.0
     // ships publicly, once pre-2.0 items have expired out of catalogs.
     const id = item.metadata?.id ?? actionValue;
 
-    if (actionId == "bookmark") {
+    if (actionId == "reply") {
+        const draft = Draft.create();
+        draft.header = "Reply to " + (item.author.name || item.author.username);
+        draft.body = item.author.username + " ";
+        draft.context = [item];
+        draft.metadata = { replyTo: id, username: item.author.username };
+        draft.rules = { fields: { body: { availability: "required" } } };
+        draft.actions.add("send");
+        return draft;
+    }
+    else if (actionId == "bookmark") {
         await fetch.post(`${site}/posts/favorites`, { body: `id=${id}` });
 
         item.actions.delete("bookmark");
@@ -100,6 +136,7 @@ function postForItem(item, filterMentions) {
     post.body = content;
     post.author = identity;
     post.metadata = { id: item.id };
+    post.actions.add("reply");
     post.actions.add(item["_microblog"].is_bookmark ? "unbookmark" : "bookmark");
     post.actions.add(item["_microblog"].is_conversation ? "replies" : "thread");
 	

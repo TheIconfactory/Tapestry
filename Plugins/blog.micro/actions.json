@@ -1,6 +1,13 @@
 {
     "items": [
         {
+            "id": "reply",
+            "name": "Reply",
+            "icon": "arrow.turn.up.left",
+            "role": "compose",
+            "semantic": "reply"
+        },
+        {
             "id": "bookmark",
             "name": "Bookmark",
             "icon": "tapestry.bookmark",
@@ -23,6 +30,13 @@
             "name": "Thread",
             "icon": "bubble.left.and.text.bubble.right",
             "role": "context"
+        }
+    ],
+    "drafts": [
+        {
+            "id": "send",
+            "name": "Post",
+            "icon": "paperplane"
         }
     ]
 }
